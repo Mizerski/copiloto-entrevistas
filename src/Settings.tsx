@@ -8,6 +8,10 @@ import type { LlmSettings, LlmUsage, Provider, Slot } from "./types";
 
 const SLOTS = {
   live: { title: "Respostas ao vivo", hint: "Roda a cada pergunta do entrevistador. Velocidade importa mais." },
+  solve: {
+    title: "Resolver a tela",
+    hint: "Roda quando você tira um print de um problema. Precisa raciocinar bem e aceitar imagem.",
+  },
   notes: { title: "Parecer pós-entrevista", hint: "Roda uma vez no fim. Qualidade importa mais." },
 } as const;
 type SlotName = keyof typeof SLOTS;
@@ -22,6 +26,7 @@ const CUSTOM = "__outro__";
 const ANTHROPIC_MODELS: Option[] = [
   { value: "claude-haiku-5-5", label: "Claude Haiku 5.5", detail: "mais rápido e barato" },
   { value: "claude-sonnet-5-5", label: "Claude Sonnet 5.5", detail: "equilíbrio" },
+  { value: "claude-sonnet-5-6", label: "Claude Sonnet 5.6", detail: "raciocínio e imagem" },
   { value: "claude-opus-5-5", label: "Claude Opus 5.5", detail: "melhor qualidade" },
   { value: CUSTOM, label: "Outro modelo…" },
 ];
@@ -133,7 +138,9 @@ function SlotEditor({ name, slot, onChange }: { name: SlotName; slot: Slot; onCh
               v === "anthropic"
                 ? name === "live"
                   ? { provider: "anthropic", model: "claude-haiku-5-5", effort: "low" }
-                  : { provider: "anthropic", model: "claude-opus-5-5", effort: "high" }
+                  : name === "solve"
+                    ? { provider: "anthropic", model: "claude-sonnet-5-6", effort: "medium" }
+                    : { provider: "anthropic", model: "claude-opus-5-5", effort: "high" }
                 : { provider: v as Provider, model: "", baseUrl: OPENAI_HOSTS[0].url },
             )
           }

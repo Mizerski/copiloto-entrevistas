@@ -146,6 +146,18 @@ fn main() {
     std::thread::sleep(Duration::from_secs(8));
     session.finish(now);
     drop(printer);
+
+    println!("\n== Registro dos pedidos ==");
+    for (turn, kind, speaking, outcome, question, answer) in
+        db.session_answer_log(session.id).unwrap_or_default()
+    {
+        let words = question.split_whitespace().count();
+        let falando = if speaking { ", você já falando" } else { "" };
+        println!(
+            "pergunta {turn} · {kind} · {words} palavras{falando} · {outcome} · {} caracteres",
+            answer.chars().count()
+        );
+    }
 }
 
 fn clock(ms: u64) -> String {

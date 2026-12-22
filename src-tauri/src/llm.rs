@@ -76,6 +76,15 @@ impl Slot {
         }
     }
 
+    /// Resolver um problema a partir do print: precisa raciocinar e ler imagem.
+    pub fn default_solve() -> Self {
+        Slot {
+            model: "claude-sonnet-5-6".into(),
+            effort: "medium".into(),
+            ..Self::default_live()
+        }
+    }
+
     pub fn default_notes() -> Self {
         Slot {
             model: "claude-opus-5-5".into(),
@@ -102,6 +111,13 @@ pub struct TextPrompt<'a> {
     pub stable_context: &'a str,
     pub user: &'a str,
     pub max_tokens: u32,
+}
+
+/// Uma imagem que vai junto do pedido (um print da tela).
+pub struct Image {
+    /// Ex.: `image/png`.
+    pub media_type: &'static str,
+    pub base64: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -168,6 +184,38 @@ impl LlmClient {
     pub async fn stream_text(
         &self,
         prompt: &TextPrompt<'_>,
+        on_text: impl FnMut(&str) + Send,
+    ) -> Result<(String, Usage), String> {
+        self.stream(prompt, &[], false, on_text).await
+    }
+
+    /// Como `stream_text`, sem o raciocínio antes do texto, onde o modelo deixa desligar.
+    /// Pra fala ao vivo: o que conta é a primeira palavra chegar logo, e o raciocínio
+    /// ainda gasta do mesmo limite de tokens da resposta.
+    pub async fn stream_text_fast(
+        &self,
+        prompt: &TextPrompt<'_>,
+        on_text: impl FnMut(&str) + Send,
+    ) -> Result<(String, Usage), String> {
+        self.stream(prompt, &[], true, on_text).await
+    }
+
+    /// Como `stream_text`, com imagens junto da parte do usuário. O modelo precisa
+    /// aceitar imagem.
+    pub async fn stream_text_with_images(
+        &self,
+        prompt: &TextPrompt<'_>,
+        images: &[Image],
+        on_text: impl FnMut(&str) + Send,
+    ) -> Result<(String, Usage), String> {
+        self.stream(prompt, images, false, on_text).await
+    }
+
+    async fn stream(
+        &self,
+        prompt: &TextPrompt<'_>,
+        images: &[Image],
+        no_thinking: bool,
         mut on_text: impl FnMut(&str) + Send,
     ) -> Result<(String, Usage), String> {
         let started = Instant::now();
@@ -177,8 +225,11 @@ impl LlmClient {
             on_text(text);
         };
         let (text, mut usage) = match self.slot.provider {
-            Provider::Anthropic => self.anthropic_stream(prompt, &mut timed).await?,
-            Provider::Openai => self.openai_stream(prompt, &mut timed).await?,
+            Provider::Anthropic => {
+                self.anthropic_stream(prompt, images, no_thinking, &mut timed)
+                    .await?
+            },
+            Provider::Openai => self.openai_stream(prompt, images, &mut timed).await?,
         };
         usage.latency_ms = started.elapsed().as_millis() as u64;
         usage.first_token_ms = first_token_ms;
@@ -188,23 +239,39 @@ impl LlmClient {
     async fn anthropic_stream(
         &self,
         p: &TextPrompt<'_>,
+        images: &[Image],
+        no_thinking: bool,
         on_text: &mut (dyn FnMut(&str) + Send),
     ) -> Result<(String, Usage), String> {
         let mut body = json!({
             "model": self.slot.model,
             "max_tokens": p.max_tokens,
             "system": anthropic_system(p.system, p.stable_context),
-            "messages": [{ "role": "user", "content": p.user }],
+            "messages": [{ "role": "user", "content": anthropic_user(p.user, images) }],
             "stream": true,
         });
         if !self.slot.effort.is_empty() {
             body["output_config"] = json!({ "effort": self.slot.effort });
         }
-        let response = self
+        // Desligar o raciocínio só vale com esforço até `high`.
+        let thinking_off = no_thinking && !["xhigh", "max"].contains(&self.slot.effort.as_str());
+        if thinking_off {
+            body["thinking"] = json!({ "type": "disabled" });
+        }
+        let mut response = self
             .anthropic_request(&mut body)
             .send()
             .await
             .map_err(network_error)?;
+        if thinking_off && response.status() == reqwest::StatusCode::BAD_REQUEST {
+            // Nem todo modelo deixa desligar o raciocínio: segue com ele.
+            body.as_object_mut().unwrap().remove("thinking");
+            response = self
+                .anthropic_request(&mut body)
+                .send()
+                .await
+                .map_err(network_error)?;
+        }
         if !response.status().is_success() {
             return Err(read_body(response).await.err().unwrap_or_default());
         }
@@ -258,6 +325,7 @@ impl LlmClient {
     async fn openai_stream(
         &self,
         p: &TextPrompt<'_>,
+        images: &[Image],
         on_text: &mut (dyn FnMut(&str) + Send),
     ) -> Result<(String, Usage), String> {
         let url = format!(
@@ -270,7 +338,7 @@ impl LlmClient {
             "temperature": 0.4,
             "messages": [
                 { "role": "system", "content": format!("{}\n\n{}", p.system, p.stable_context) },
-                { "role": "user", "content": p.user }
+                { "role": "user", "content": openai_user(p.user, images) }
             ],
             "stream": true,
             "stream_options": { "include_usage": true },
@@ -464,6 +532,38 @@ fn anthropic_system(system: &str, stable_context: &str) -> Value {
             "cache_control": { "type": "ephemeral" }
         }));
     }
+    Value::Array(blocks)
+}
+
+/// Sem imagem o conteúdo segue como texto simples, igual a antes.
+fn anthropic_user(text: &str, images: &[Image]) -> Value {
+    if images.is_empty() {
+        return json!(text);
+    }
+    let mut blocks: Vec<Value> = images
+        .iter()
+        .map(|i| {
+            json!({
+                "type": "image",
+                "source": { "type": "base64", "media_type": i.media_type, "data": i.base64 }
+            })
+        })
+        .collect();
+    blocks.push(json!({ "type": "text", "text": text }));
+    Value::Array(blocks)
+}
+
+fn openai_user(text: &str, images: &[Image]) -> Value {
+    if images.is_empty() {
+        return json!(text);
+    }
+    let mut blocks = vec![json!({ "type": "text", "text": text })];
+    blocks.extend(images.iter().map(|i| {
+        json!({
+            "type": "image_url",
+            "image_url": { "url": format!("data:{};base64,{}", i.media_type, i.base64) }
+        })
+    }));
     Value::Array(blocks)
 }
 

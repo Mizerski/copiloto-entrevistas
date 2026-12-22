@@ -54,6 +54,21 @@ function playDemo() {
       ),
     );
   };
+  // Versão tardia da segunda pergunta, pra conferir o aviso.
+  at(9_000, () =>
+    emit("analise", {
+      kind: "answer",
+      answer: {
+        turn: 1,
+        tMs: 9_500,
+        question: "Ótimo. Me conta de um problema difícil que você resolveu em pagamentos.",
+        text: "Versão com a pergunta inteira: teve um caso no **Pix** em que o evento chegava duas vezes.",
+        latencyMs: 600,
+        done: true,
+        late: true,
+      },
+    }),
+  );
   at(500, () => question(0, "Oi Ana, tudo bem? Tá me ouvindo?"));
   answer(1_300, 0, 3_000, "Oi Ana, tudo bem? Tá me ouvindo?", "Tô te ouvindo bem, sim. E você, me ouve?");
   at(1_900, () => question(1, "Ótimo. Me conta de um problema difícil"));
@@ -65,6 +80,64 @@ function playDemo() {
     "Ótimo. Me conta de um problema difícil que você resolveu em pagamentos.",
     "Teve um caso no **Pix** que me marcou.\n\nO evento de confirmação chegava duas vezes e a gente cobrava o cliente de novo.\n\nEu propus guardar a **chave de idempotência** no Postgres e escrevi o teste que reproduzia.\n\nEm umas duas semanas a duplicidade foi **a zero**.",
   );
+}
+
+const solved = `## Problema
+Desenhar um encurtador de URLs que aguenta muita leitura. Tipo: arquitetura.
+
+## Diga primeiro
+Deixa eu ver se entendi: a gente recebe uma URL longa e devolve um **código curto**, e a leitura é muito mais frequente que a escrita. Posso assumir uns 100 milhões de links e leitura na casa de milhares por segundo? O link expira?
+
+## Caminho
+1. Começo pelo mais simples: uma API e um banco com a tabela \`codigo -> url\`.
+2. O gargalo é a leitura, então ponho um **cache** na frente do banco.
+3. Pra gerar o código sem colisão, uso um contador e converto pra base 62.
+
+## Solução
+\`\`\`mermaid
+flowchart TD
+  A["Cliente"] --> B["Balanceador"]
+  B --> C["API"]
+  C --> D["Cache Redis"]
+  C --> E["Banco"]
+  C --> F["Gerador de IDs"]
+\`\`\`
+
+Ordem pra desenhar:
+1. Cliente e API: "o pedido chega aqui".
+2. Banco: "a tabela é só código e URL".
+3. Cache: "quase toda leitura para aqui".
+
+\`\`\`python
+def encode(n: int) -> str:
+    alphabet = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
+    out = ""
+    while n:
+        n, r = divmod(n, 62)
+        out = alphabet[r] + out
+    return out or "0"
+\`\`\`
+
+## Se perguntarem
+- **Colisão:** não tem, o contador é único.
+- **Cache caiu:** o banco aguenta por um tempo, com réplica de leitura.
+- Próxima pergunta provável: link personalizado. Respondo que vira uma checagem de unicidade na escrita.`;
+
+let solveId = 0;
+
+function playSolve(followUp: boolean) {
+  const id = ++solveId;
+  const text = solved;
+  window.setTimeout(() => emit("problema", { kind: "started", id, followUp, image: "" }), 300);
+  const step = 40;
+  for (let i = step; i < text.length + step; i += step) {
+    const end = Math.min(i, text.length);
+    window.setTimeout(
+      () => emit("problema", { kind: "text", id, text: text.slice(0, end), done: end === text.length }),
+      900 + (i / step) * 30,
+    );
+  }
+  return id;
 }
 
 const fullSession: SessionFull = {
@@ -110,6 +183,7 @@ export function installDevMock() {
           return {
             live: { provider: "anthropic", model: "claude-opus-5-5", baseUrl: "https://api.openai.com/v1", effort: "low" },
             notes: { provider: "anthropic", model: "claude-opus-5-5", baseUrl: "https://api.openai.com/v1", effort: "high" },
+            solve: { provider: "anthropic", model: "claude-sonnet-5-6", baseUrl: "https://api.openai.com/v1", effort: "medium" },
             anthropicKey: null,
             openaiKey: null,
           };
@@ -127,6 +201,8 @@ export function installDevMock() {
         case "stop_session":
           timers.forEach(clearTimeout);
           return null;
+        case "solve_screen":
+          return playSolve(Boolean(a.followUp));
         case "mark_moment":
           return 21_000;
         case "list_sessions":

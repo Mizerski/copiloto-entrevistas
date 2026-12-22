@@ -54,6 +54,8 @@ export type Answer = {
   /** Do pedido até o primeiro pedaço do texto. */
   latencyMs: number;
   done: boolean;
+  /** Chegou depois que você começou a responder: fica como aviso, a tela não troca sozinha. */
+  late?: boolean;
 };
 
 export type AnalysisEvent =
@@ -112,6 +114,7 @@ export type Slot = { provider: Provider; model: string; baseUrl: string; effort:
 export type LlmSettings = {
   live: Slot;
   notes: Slot;
+  solve: Slot;
   anthropicKey: string | null;
   openaiKey: string | null;
 };
@@ -134,3 +137,33 @@ export type ProfileInfo = {
   terms: string[];
   warnings: string[];
 };
+
+/** Um aviso ou erro do compilador Rust, no modo código. */
+export type Diagnostic = {
+  /** Assinatura estável: o mesmo erro mantém o id se só o número da linha mudar. */
+  id: string;
+  level: "error" | "warning";
+  code: string | null;
+  message: string;
+  file: string | null;
+  line: number | null;
+  column: number | null;
+  /** A saída do compilador como no terminal. */
+  rendered: string;
+  /** Vai ganhar explicação. */
+  explained: boolean;
+};
+
+export type CodeEvent =
+  | { kind: "watching"; root: string; files: number }
+  | { kind: "checking" }
+  | { kind: "checked"; ok: boolean; errors: number; warnings: number; ms: number; diagnostics: Diagnostic[] }
+  | { kind: "explanation"; id: string; text: string; done: boolean }
+  | { kind: "explanationError"; id: string; message: string }
+  | { kind: "error"; message: string };
+
+/** Resolução do que está na tela (aba Problema). */
+export type SolveEvent =
+  | { kind: "started"; id: number; followUp: boolean; image: string }
+  | { kind: "text"; id: number; text: string; done: boolean }
+  | { kind: "failed"; id: number; message: string };

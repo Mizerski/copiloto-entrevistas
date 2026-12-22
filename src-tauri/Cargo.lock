@@ -571,9 +571,11 @@ dependencies = [
 name = "copiloto-entrevistas"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
  "futures-util",
  "hound",
  "keyring-core",
+ "png 0.18.1",
  "reqwest",
  "rusqlite",
  "serde",
@@ -588,6 +590,7 @@ dependencies = [
  "tokio-tungstenite",
  "url",
  "wasapi",
+ "windows",
  "windows-native-keyring-store",
 ]
 

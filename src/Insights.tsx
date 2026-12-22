@@ -90,12 +90,16 @@ type Props = {
   active: boolean;
   /** Pede outra versão da resposta atual: mais curta, ou por outro caminho. */
   onRedo: (shorter: boolean) => void;
+  /** Versão feita com a pergunta inteira, que chegou depois de você começar a falar. */
+  late: Answer | null;
+  /** Troca a resposta na tela por essa versão. */
+  onUseLate: () => void;
   /** Suas falas, pra marcar o que da resposta você já falou. */
   segments: Segment[];
   micPartial: string;
 };
 
-export const AnswerFeed = memo(function AnswerFeed({ answers, question, active, onRedo, waiting, segments, micPartial }: Props) {
+export const AnswerFeed = memo(function AnswerFeed({ answers, question, active, onRedo, late, onUseLate, waiting, segments, micPartial }: Props) {
   const [follow, setFollow] = useState(true);
   const [index, setIndex] = useState(0);
   const [fontStep, setFontStep] = useState(loadFontStep);
@@ -269,6 +273,17 @@ export const AnswerFeed = memo(function AnswerFeed({ answers, question, active, 
                 Ver
               </Button>
             )}
+          </Flex>
+        )}
+
+        {late && answer && !pending && late.turn === answer.turn && (
+          <Flex align="center" gap="2" className="held-notice">
+            <Text size="1" color="gray" className="grow">
+              A pergunta continuou depois desta resposta. Há uma versão com ela inteira.
+            </Text>
+            <Button size="1" variant="soft" onClick={onUseLate}>
+              Ver
+            </Button>
           </Flex>
         )}
 

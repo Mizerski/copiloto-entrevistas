@@ -1,5 +1,6 @@
 pub mod analysis;
 pub mod audio;
+pub mod code;
 pub mod db;
 pub mod deepgram;
 pub mod kit;
@@ -7,8 +8,10 @@ pub mod live;
 pub mod llm;
 pub mod notes;
 pub mod profile;
+pub mod screen;
 pub mod secrets;
 pub mod session;
+pub mod solve;
 
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
@@ -34,10 +37,26 @@ struct AppState {
     live: Mutex<Option<LiveSession>>,
     /// Teste de microfone do primeiro uso: só captura e mostra o nível.
     mic_test: Mutex<Option<Capture>>,
+    /// Resolver o que está na tela (print + conversa).
+    solver: Arc<solve::Solver>,
+    /// Perfil e vaga da sessão em andamento, pro pedido de resolução.
+    solve_context: Mutex<(String, String)>,
+    /// Modo código: o projeto Rust acompanhado agora.
+    code: Mutex<Option<code::CodeWatch>>,
 }
 
 fn mark_shortcut() -> Shortcut {
     Shortcut::new(Some(Modifiers::CONTROL | Modifiers::SHIFT), Code::KeyM)
+}
+
+/// Resolver o que está na tela, como problema novo.
+fn solve_shortcut() -> Shortcut {
+    Shortcut::new(Some(Modifiers::CONTROL | Modifiers::ALT), Code::KeyS)
+}
+
+/// Continuar o mesmo problema com um print novo.
+fn follow_up_shortcut() -> Shortcut {
+    Shortcut::new(Some(Modifiers::CONTROL | Modifiers::ALT), Code::KeyD)
 }
 
 /// O ícone da bandeja mostra quando o app está ouvindo.
@@ -158,6 +177,8 @@ async fn start_session(
         ),
         None => profile_row.markdown,
     };
+    *state.solve_context.lock().unwrap() =
+        (profile_text.clone(), request.job_description.clone());
     let analysis = Some(AnalysisSetup {
         llm,
         profile: profile_text,
@@ -292,6 +313,100 @@ async fn set_paused(state: State<'_, AppState>, paused: bool) -> Result<(), Stri
     live.as_ref()
         .ok_or("nenhuma sessão em andamento")?
         .set_paused(paused)
+}
+
+// Modo código
+
+/// Começa a acompanhar o projeto Rust da pasta. Devolve a raiz do workspace achada.
+#[tauri::command]
+async fn start_code_watch(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    dir: String,
+) -> Result<String, String> {
+    if let Some(previous) = state.code.lock().unwrap().take() {
+        previous.stop();
+    }
+    let llm = make_llm(&state.db, "live")?;
+    let emit: code::Emit = Arc::new(move |event| {
+        let _ = app.emit("codigo", event);
+    });
+    let watch = code::CodeWatch::start(std::path::Path::new(&dir), llm, emit)?;
+    let root = watch.root.display().to_string();
+    *state.code.lock().unwrap() = Some(watch);
+    Ok(root)
+}
+
+#[tauri::command]
+async fn stop_code_watch(state: State<'_, AppState>) -> Result<(), String> {
+    if let Some(watch) = state.code.lock().unwrap().take() {
+        watch.stop();
+    }
+    Ok(())
+}
+
+#[tauri::command]
+async fn check_code_now(state: State<'_, AppState>) -> Result<(), String> {
+    let code = state.code.lock().unwrap();
+    code.as_ref().ok_or("nenhum projeto acompanhado")?.check_now();
+    Ok(())
+}
+
+// Resolver o que está na tela
+
+/// Quanto esperar depois de tirar a janela da captura, até o Windows aplicar.
+const HIDE_SETTLE: std::time::Duration = std::time::Duration::from_millis(150);
+
+/// Tira um print do monitor onde está o mouse e pede a resolução; o texto chega pelo
+/// evento `problema`. `hide_window` tira a janela do copiloto do print quando ela não
+/// está escondida do compartilhamento. Devolve o id do pedido.
+#[tauri::command]
+async fn solve_screen(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    note: Option<String>,
+    follow_up: bool,
+    hide_window: bool,
+) -> Result<u64, String> {
+    let llm = make_llm(&state.db, "solve")?;
+    let window = app.get_webview_window("main").filter(|_| hide_window);
+    if let Some(w) = &window {
+        let _ = w.set_content_protected(true);
+        tokio::time::sleep(HIDE_SETTLE).await;
+    }
+    let shot = tauri::async_runtime::spawn_blocking(screen::capture)
+        .await
+        .map_err(|e| e.to_string());
+    if let Some(w) = &window {
+        let _ = w.set_content_protected(false);
+    }
+    let shot = shot??;
+
+    let session_id = state.live.lock().unwrap().as_ref().map(|l| l.session.id);
+    let segments = match session_id {
+        Some(id) => state.db.session_segments(id).unwrap_or_default(),
+        None => Vec::new(),
+    };
+    let (profile, job) = match session_id {
+        Some(_) => state.solve_context.lock().unwrap().clone(),
+        None => Default::default(),
+    };
+    let emit: solve::Emit = Arc::new(move |event| {
+        let _ = app.emit("problema", event);
+    });
+    Ok(state.solver.solve(
+        solve::Request {
+            shot,
+            note: note.unwrap_or_default(),
+            follow_up,
+            profile,
+            job,
+            segments,
+            llm,
+            usage: session_id.map(|id| (state.db.clone(), id)),
+        },
+        emit,
+    ))
 }
 
 // Perfis de candidato
@@ -436,6 +551,7 @@ fn slot_key(name: &str) -> Result<&'static str, String> {
     match name {
         "live" => Ok("llm.live"),
         "notes" => Ok("llm.notes"),
+        "solve" => Ok("llm.solve"),
         _ => Err(format!("slot desconhecido: {name}")),
     }
 }
@@ -445,10 +561,10 @@ fn load_slot(db: &Db, name: &str) -> Result<Slot, String> {
     Ok(stored
         .and_then(|json| serde_json::from_str(&json).ok())
         .unwrap_or_else(|| {
-            if name == "live" {
-                Slot::default_live()
-            } else {
-                Slot::default_notes()
+            match name {
+                "live" => Slot::default_live(),
+                "solve" => Slot::default_solve(),
+                _ => Slot::default_notes(),
             }
         }))
 }
@@ -464,6 +580,7 @@ fn make_llm(db: &Db, name: &str) -> Result<LlmClient, String> {
 struct LlmSettings {
     live: Slot,
     notes: Slot,
+    solve: Slot,
     anthropic_key: Option<String>,
     openai_key: Option<String>,
 }
@@ -474,6 +591,7 @@ async fn llm_settings(state: State<'_, AppState>) -> Result<LlmSettings, String>
     Ok(LlmSettings {
         live: load_slot(&state.db, "live")?,
         notes: load_slot(&state.db, "notes")?,
+        solve: load_slot(&state.db, "solve")?,
         anthropic_key: mask(Provider::Anthropic)?,
         openai_key: mask(Provider::Openai)?,
     })
@@ -548,7 +666,15 @@ pub fn run() {
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
                 .with_handler(|app, shortcut, event| {
-                    if event.state() != ShortcutState::Pressed || shortcut != &mark_shortcut() {
+                    if event.state() != ShortcutState::Pressed {
+                        return;
+                    }
+                    // A tela decide o resto: ela sabe se a janela já está fora da captura.
+                    if shortcut == &solve_shortcut() || shortcut == &follow_up_shortcut() {
+                        let _ = app.emit("atalho-problema", shortcut == &follow_up_shortcut());
+                        return;
+                    }
+                    if shortcut != &mark_shortcut() {
                         return;
                     }
                     let state = app.state::<AppState>();
@@ -575,10 +701,21 @@ pub fn run() {
                 db: Arc::new(db),
                 live: Mutex::new(None),
                 mic_test: Mutex::new(None),
+                solver: Arc::default(),
+                solve_context: Mutex::default(),
+                code: Mutex::new(None),
             });
             // Outro app pode já ter o atalho; o botão na tela continua funcionando.
             if let Err(e) = app.global_shortcut().register(mark_shortcut()) {
                 eprintln!("atalho Ctrl+Shift+M indisponível: {e}");
+            }
+            for (shortcut, keys) in [
+                (solve_shortcut(), "Ctrl+Alt+S"),
+                (follow_up_shortcut(), "Ctrl+Alt+D"),
+            ] {
+                if let Err(e) = app.global_shortcut().register(shortcut) {
+                    eprintln!("atalho {keys} indisponível: {e}");
+                }
             }
 
             let show = MenuItem::with_id(app, "mostrar", "Mostrar o Copiloto", true, None::<&str>)?;
@@ -614,6 +751,10 @@ pub fn run() {
             mark_moment,
             set_paused,
             redo_answer,
+            solve_screen,
+            start_code_watch,
+            stop_code_watch,
+            check_code_now,
             list_profiles,
             save_profile,
             delete_profile,

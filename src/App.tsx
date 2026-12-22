@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
+import { TitleBar } from "./TitleBar";
 import { open } from "@tauri-apps/plugin-dialog";
 import {
   Badge,
@@ -31,6 +32,8 @@ import {
   StarIcon,
   StopIcon,
 } from "@radix-ui/react-icons";
+import { Code } from "./Code";
+import { Problem } from "./Problem";
 import { average, formatClock, formatMs } from "./format";
 import { History } from "./History";
 import { AnswerFeed } from "./Insights";
@@ -59,7 +62,7 @@ import {
 } from "./types";
 import "./App.css";
 
-type Tab = "sessao" | "historico" | "perfil" | "config";
+type Tab = "sessao" | "problema" | "codigo" | "historico" | "perfil" | "config";
 type Phase = "setup" | "running" | "stopping" | "done";
 
 const LATENCY_WINDOW = 20;
@@ -219,6 +222,8 @@ function App() {
   const [llmError, setLlmError] = useState<string | null>(null);
   const [sttError, setSttError] = useState<string | null>(null);
   const [answers, setAnswers] = useState<Answer[]>([]);
+  // Versão feita com a pergunta inteira, que chegou com você já falando.
+  const [lateAnswer, setLateAnswer] = useState<Answer | null>(null);
   const [question, setQuestion] = useState<{ turn: number; question: string } | null>(null);
   const [readingOnly, setReadingOnly] = useState(loadReading);
   const [focus, setFocus] = useState(loadFocus);
@@ -313,7 +318,12 @@ function App() {
         if (e.kind === "question") setQuestion({ turn: e.turn, question: e.question });
         else if (e.kind === "answer") {
           setLlmError(null);
-          setAnswers((list) => upsertAnswer(list, e.answer));
+          if (e.answer.late) setLateAnswer(e.answer);
+          else {
+            setAnswers((list) => upsertAnswer(list, e.answer));
+            // Uma fala nova na tela (pergunta nova, refazer) aposenta o aviso antigo.
+            setLateAnswer((late) => (late && late.turn <= e.answer.turn ? null : late));
+          }
         } else if (e.kind === "status" && e.state === "erro") {
           setLlmError(e.message ?? "erro desconhecido");
           addLog(`Análise: ${e.message}`);
@@ -370,6 +380,13 @@ function App() {
     }
   }
 
+  const useLateAnswer = useCallback(() => {
+    setLateAnswer((late) => {
+      if (late) setAnswers((list) => upsertAnswer(list, { ...late, late: false }));
+      return null;
+    });
+  }, []);
+
   const redoAnswer = useCallback((shorter: boolean) => {
     invoke("redo_answer", { shorter }).catch((e) => setLlmError(String(e)));
   }, []);
@@ -389,6 +406,7 @@ function App() {
     setLlmError(null);
     setSttError(null);
     setAnswers([]);
+    setLateAnswer(null);
     setQuestion(null);
     setMarks([]);
     setPaused(false);
@@ -823,6 +841,8 @@ function App() {
           question={question}
           active={tab === "sessao"}
           onRedo={redoAnswer}
+          late={lateAnswer}
+          onUseLate={useLateAnswer}
           waiting={segments.some((s) => s.source === "sistema")}
           segments={segments}
           // Com o entrevistador falando, parcial no microfone quase sempre é eco.
@@ -851,7 +871,9 @@ function App() {
 
   if (onboarded === false) {
     return (
-      <main className="app">
+      <>
+        <TitleBar />
+        <main className="app">
         <Onboarding
           onDone={() => {
             setOnboarded(true);
@@ -859,11 +881,14 @@ function App() {
             refreshDevices();
           }}
         />
-      </main>
+        </main>
+      </>
     );
   }
 
   return (
+    <>
+    <TitleBar recording={phase === "running"} />
     <main className="app">
       <Tabs.Root
         value={tab}
@@ -872,14 +897,18 @@ function App() {
           if (v === "sessao" && phase === "setup") refreshSetup();
         }}
       >
-        <Tabs.List size="2" className="no-print" style={focused ? { display: "none" } : undefined}>
+        <Tabs.List size="1" className="no-print" style={focused ? { display: "none" } : undefined}>
           <Tabs.Trigger value="sessao">
             Sessão
             {phase === "running" && <span className="rec-dot tab-dot" />}
           </Tabs.Trigger>
+          <Tabs.Trigger value="problema">Problema</Tabs.Trigger>
+          <Tabs.Trigger value="codigo">Código</Tabs.Trigger>
           <Tabs.Trigger value="historico">Histórico</Tabs.Trigger>
           <Tabs.Trigger value="perfil">Perfil</Tabs.Trigger>
-          <Tabs.Trigger value="config">Configurações</Tabs.Trigger>
+          <Tabs.Trigger value="config" aria-label="Configurações" title="Configurações">
+            <GearIcon />
+          </Tabs.Trigger>
         </Tabs.List>
       </Tabs.Root>
 
@@ -888,6 +917,15 @@ function App() {
         {/* Fica montada: trocar de aba no meio da entrevista não muda a resposta que você
             estava lendo nem a posição da transcrição. */}
         {phase !== "setup" && liveView}
+        {/* Fica montada: os atalhos globais funcionam de qualquer aba e a resolução não
+            se perde ao trocar. */}
+        <Box display={tab === "problema" ? "block" : "none"}>
+          <Problem windowHidden={hidden} onOpen={() => setTab("problema")} />
+        </Box>
+        {/* Fica montada: o acompanhamento e as explicações seguem ao trocar de aba. */}
+        <Box display={tab === "codigo" ? "block" : "none"}>
+          <Code />
+        </Box>
         {tab === "historico" && <History />}
         {tab === "perfil" && <Profiles onChanged={refreshSetup} />}
         {tab === "config" && <Settings onLog={addLog} />}
@@ -906,6 +944,7 @@ function App() {
         </ol>
       </details>
     </main>
+    </>
   );
 }
 

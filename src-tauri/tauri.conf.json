@@ -13,6 +13,10 @@
     "windows": [
       {
         "title": "Copiloto",
+        "theme": "Dark",
+        "decorations": false,
+        "transparent": true,
+        "shadow": true,
         "width": 440,
         "height": 820,
         "minWidth": 360,

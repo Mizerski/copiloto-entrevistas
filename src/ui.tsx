@@ -1,6 +1,6 @@
 // Peças de layout repetidas, em cima do Radix Themes.
 
-import { useEffect, useState, type ReactNode } from "react";
+import type { ReactNode } from "react";
 import { Card, Flex, Heading, Select, Text } from "@radix-ui/themes";
 
 export function Section({ title, description, children, actions }: {
@@ -71,17 +71,4 @@ export function Picker({ value, options, onChange, disabled, placeholder }: {
       </Select.Content>
     </Select.Root>
   );
-}
-
-/** Tema claro ou escuro, seguindo o Windows. */
-export function useSystemDark() {
-  const query = "(prefers-color-scheme: dark)";
-  const [dark, setDark] = useState(() => window.matchMedia(query).matches);
-  useEffect(() => {
-    const m = window.matchMedia(query);
-    const update = () => setDark(m.matches);
-    m.addEventListener("change", update);
-    return () => m.removeEventListener("change", update);
-  }, []);
-  return dark;
 }

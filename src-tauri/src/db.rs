@@ -94,6 +94,24 @@ const MIGRATIONS: &[&str] = &[
     -- atraso que a pessoa sente; latency_ms é até o fim da resposta.
     ALTER TABLE llm_usage ADD COLUMN first_token_ms INTEGER;
     ",
+    "
+    -- Cada pedido de fala ao vivo: o que a IA recebeu de pergunta, o que devolveu e o que
+    -- aconteceu com o texto. Serve pra entender depois por que uma resposta saiu ruim.
+    CREATE TABLE answer_log (
+        id INTEGER PRIMARY KEY,
+        session_id INTEGER NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+        turn INTEGER NOT NULL,
+        t_ms INTEGER NOT NULL,            -- relógio da sessão quando o pedido saiu
+        kind TEXT NOT NULL,               -- 'parcial' | 'final' | 'refazer' | 'preparada'
+        question TEXT NOT NULL,           -- a pergunta como estava na hora do pedido
+        speaking INTEGER NOT NULL,        -- você já estava respondendo quando o pedido saiu
+        answer TEXT NOT NULL,
+        outcome TEXT NOT NULL,            -- 'mostrada' | 'mesma' | 'tardia' | 'cancelada' | ...
+        first_token_ms INTEGER,
+        total_ms INTEGER
+    );
+    CREATE INDEX answer_log_session ON answer_log(session_id, id);
+    ",
 ];
 
 /// Versão do esquema que cria a tabela de kits (e recebe os kits de exemplo).
@@ -113,6 +131,20 @@ pub struct Segment {
     pub text: String,
     pub latency_ms: u64,
     pub echo: bool,
+}
+
+/// Um pedido de fala ao vivo e o destino do texto (tabela `answer_log`).
+#[derive(Debug, Clone)]
+pub struct AnswerLog {
+    pub turn: usize,
+    pub t_ms: u64,
+    pub kind: &'static str,
+    pub question: String,
+    pub speaking: bool,
+    pub answer: String,
+    pub outcome: String,
+    pub first_token_ms: Option<u64>,
+    pub total_ms: Option<u64>,
 }
 
 #[derive(Debug, Default, Clone)]
@@ -573,6 +605,53 @@ impl Db {
                     kind: r.get(2)?,
                     note: r.get(3)?,
                 })
+            })
+            .map_err(err)?;
+        rows.collect::<Result<_, _>>().map_err(err)
+    }
+
+    pub fn insert_answer_log(&self, session_id: i64, row: &AnswerLog) -> Result<(), String> {
+        self.conn
+            .lock()
+            .unwrap()
+            .execute(
+                "INSERT INTO answer_log (session_id, turn, t_ms, kind, question, speaking, answer,
+                                         outcome, first_token_ms, total_ms)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                rusqlite::params![
+                    session_id,
+                    row.turn as i64,
+                    row.t_ms as i64,
+                    row.kind,
+                    row.question,
+                    row.speaking,
+                    row.answer,
+                    row.outcome,
+                    row.first_token_ms.map(|ms| ms as i64),
+                    row.total_ms.map(|ms| ms as i64)
+                ],
+            )
+            .map_err(err)?;
+        Ok(())
+    }
+
+    /// O registro dos pedidos de uma sessão, em ordem: (turno, tipo, falando, destino,
+    /// pergunta, resposta).
+    #[allow(clippy::type_complexity)]
+    pub fn session_answer_log(
+        &self,
+        session_id: i64,
+    ) -> Result<Vec<(i64, String, bool, String, String, String)>, String> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn
+            .prepare(
+                "SELECT turn, kind, speaking, outcome, question, answer
+                 FROM answer_log WHERE session_id = ?1 ORDER BY id",
+            )
+            .map_err(err)?;
+        let rows = stmt
+            .query_map([session_id], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?))
             })
             .map_err(err)?;
         rows.collect::<Result<_, _>>().map_err(err)

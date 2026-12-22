@@ -104,6 +104,9 @@ pub struct Answer {
     /// Do pedido até o primeiro pedaço do texto.
     pub latency_ms: u64,
     pub done: bool,
+    /// Chegou depois que você começou a responder: a tela não troca sozinha, só avisa
+    /// que há uma versão feita com a pergunta inteira.
+    pub late: bool,
 }
 
 /// Uma afirmação da pessoa, guardada pra comparar com o que perguntarem depois.
@@ -296,6 +299,18 @@ struct SuggestState {
     /// A pessoa pediu outra versão (mais curta, refazer): troca a fala mesmo depois de
     /// ela ter começado a responder.
     forced: bool,
+    /// O que este pedido levou, pro registro (`answer_log`).
+    request: Option<Request>,
+}
+
+/// Os dados de um pedido que vão pro registro.
+#[derive(Clone)]
+struct Request {
+    turn: usize,
+    t_ms: u64,
+    kind: &'static str,
+    question: String,
+    speaking: bool,
 }
 
 pub struct Analyzer {
@@ -359,7 +374,7 @@ impl Analyzer {
                 user: "A entrevista vai começar. Responda só: ok.",
                 max_tokens: 5,
             };
-            if let Ok((_, usage)) = this.llm.stream_text(&prompt, |_| {}).await {
+            if let Ok((_, usage)) = this.llm.stream_text_fast(&prompt, |_| {}).await {
                 let _ = this.db.insert_usage(this.session_id, "aquecimento", &usage);
             }
         });
@@ -447,7 +462,9 @@ impl Analyzer {
             // modelo se ela serve (MESMA) antes de trocar o texto.
             if let Some(task) = st.suggest.in_flight.take() {
                 task.abort();
+                self.log_cancelled(&st.suggest, "cancelada: havia fala preparada");
             }
+            st.suggest.request = None;
             st.suggest.generation += 1;
             st.suggest.words_at_request = 0;
             st.answers.insert(
@@ -465,8 +482,22 @@ impl Analyzer {
                 text,
                 latency_ms: 0,
                 done: true,
+                late: false,
             }
         };
+        self.log(
+            &Request {
+                turn: answer.turn,
+                t_ms: answer.t_ms,
+                kind: "preparada",
+                question: answer.question.clone(),
+                speaking: false,
+            },
+            &answer.text,
+            "mostrada",
+            Some(0),
+            Some(0),
+        );
         let _ = self.db.insert_card(
             self.session_id,
             answer.t_ms,
@@ -505,12 +536,22 @@ impl Analyzer {
         });
         if let Some(task) = &st.suggest.in_flight {
             task.abort();
+            self.log_cancelled(&st.suggest, "cancelada: você pediu outra versão");
         }
         let generation = st.suggest.generation + 1;
-        let words = word_count(&question_text(&st, index));
+        let question = question_text(&st, index);
+        let words = word_count(&question);
+        let request = Request {
+            turn: index,
+            t_ms: now_ms,
+            kind: "refazer",
+            question,
+            speaking: st.turns[index].started(),
+        };
         let this = self.clone();
+        let logged = request.clone();
         let task = tauri::async_runtime::spawn(async move {
-            this.stream_answer(user, index, generation, now_ms).await;
+            this.stream_answer(user, index, generation, now_ms, logged).await;
         });
         st.suggest = SuggestState {
             in_flight: Some(task),
@@ -519,6 +560,7 @@ impl Analyzer {
             words_at_request: words,
             turn: index,
             forced: true,
+            request: Some(request),
         };
         Ok(())
     }
@@ -729,10 +771,10 @@ impl Analyzer {
         if question.is_empty() {
             return;
         }
-        // Você já começou a responder com a fala na tela: ela não muda mais.
-        if st.turns[index].started() && st.answers.contains_key(&index) {
-            return;
-        }
+        // Você já começou a responder: a fala na tela não muda mais, mas se a pergunta
+        // cresceu desde o último pedido, a versão com ela inteira ainda é pedida e chega
+        // como aviso (`late`).
+        let speaking = st.turns[index].started();
         let words = word_count(&question);
         let seen = if st.suggest.turn == index {
             st.suggest.words_at_request
@@ -753,12 +795,21 @@ impl Analyzer {
                 return;
             }
             task.abort();
+            self.log_cancelled(&st.suggest, "cancelada: a pergunta cresceu");
         }
         let generation = st.suggest.generation + 1;
         let user = self.answer_prompt(&st, index, now_ms, true);
+        let request = Request {
+            turn: index,
+            t_ms: now_ms,
+            kind: if closing { "final" } else { "parcial" },
+            question,
+            speaking,
+        };
         let this = self.clone();
+        let logged = request.clone();
         let task = tauri::async_runtime::spawn(async move {
-            this.stream_answer(user, index, generation, now_ms).await;
+            this.stream_answer(user, index, generation, now_ms, logged).await;
         });
         st.suggest = SuggestState {
             in_flight: Some(task),
@@ -767,7 +818,39 @@ impl Analyzer {
             words_at_request: words,
             turn: index,
             forced: false,
+            request: Some(request),
         };
+    }
+
+    /// Registra o pedido que estava no ar e foi abandonado.
+    fn log_cancelled(&self, suggest: &SuggestState, outcome: &str) {
+        if let Some(request) = &suggest.request {
+            self.log(request, "", outcome, None, None);
+        }
+    }
+
+    fn log(
+        &self,
+        request: &Request,
+        answer: &str,
+        outcome: &str,
+        first_token_ms: Option<u64>,
+        total_ms: Option<u64>,
+    ) {
+        let _ = self.db.insert_answer_log(
+            self.session_id,
+            &crate::db::AnswerLog {
+                turn: request.turn,
+                t_ms: request.t_ms,
+                kind: request.kind,
+                question: request.question.clone(),
+                speaking: request.speaking,
+                answer: answer.to_string(),
+                outcome: outcome.to_string(),
+                first_token_ms,
+                total_ms,
+            },
+        );
     }
 
     async fn stream_answer(
@@ -776,6 +859,7 @@ impl Analyzer {
         turn: usize,
         generation: u64,
         now_ms: u64,
+        request: Request,
     ) {
         let prompt = TextPrompt {
             system: crate::profile::ANSWER_SYSTEM,
@@ -788,7 +872,7 @@ impl Analyzer {
         let mut last_sent: Option<Instant> = None;
         let result = self
             .llm
-            .stream_text(&prompt, |text| {
+            .stream_text_fast(&prompt, |text| {
                 let latency = *first_text_ms.get_or_insert(started.elapsed().as_millis() as u64);
                 if last_sent.is_none_or(|t| t.elapsed() >= STREAM_EVERY) {
                     last_sent = Some(Instant::now());
@@ -800,9 +884,19 @@ impl Analyzer {
         match result {
             Ok((text, usage)) => {
                 let _ = self.db.insert_usage(self.session_id, "resposta", &usage);
-                self.show_answer(turn, generation, &text, true, latency);
+                let outcome = self.show_answer(turn, generation, &text, true, latency);
+                self.log(
+                    &request,
+                    &text,
+                    outcome,
+                    usage.first_token_ms,
+                    Some(usage.latency_ms),
+                );
             }
-            Err(e) => self.status("erro", Some(e), None),
+            Err(e) => {
+                self.log(&request, "", &format!("erro: {e}"), None, None);
+                self.status("erro", Some(e), None)
+            }
         }
         let at_ms = {
             let mut st = self.state.lock().unwrap();
@@ -837,7 +931,10 @@ impl Analyzer {
         // Só a fala inteira pode ser mantida; a que ficou pela metade é refeita.
         if let Some(shown) = st.answers.get(&index).filter(|s| offer_keep && s.done) {
             out.push_str(&format!(
-                "\nFala na tela agora pra esta pergunta (se ainda serve, responda só {KEEP}):\n{}\n",
+                "\nFala na tela agora pra esta pergunta. Se ela ainda responde tudo o que foi \
+                 pedido, responda só {KEEP}. Se a pergunta ganhou uma parte nova, escreva a fala \
+                 inteira de novo: o que a da tela já responde, na mesma ordem, e depois a parte \
+                 nova. Nunca troque a resposta da primeira parte pela da última.\n{}\n",
                 shown.text
             ));
         }
@@ -865,10 +962,10 @@ impl Analyzer {
         text: &str,
         done: bool,
         latency_ms: u64,
-    ) {
+    ) -> &'static str {
         let text = text.trim();
         if text.is_empty() {
-            return;
+            return "vazia";
         }
         // "MESMA" (ou o começo dela, ainda chegando): a fala na tela fica.
         let keep = text
@@ -878,7 +975,7 @@ impl Analyzer {
         let answer = {
             let mut st = self.state.lock().unwrap();
             if st.suggest.generation != generation || st.turns.len() != turn_index + 1 {
-                return;
+                return "descartada: já havia pedido ou pergunta mais nova";
             }
             let turn = &st.turns[turn_index];
             let started = turn.started();
@@ -890,15 +987,32 @@ impl Analyzer {
             let text = match (&shown, keep) {
                 // A da tela ficou pela metade (o pedido dela foi cancelado): ela vira a final.
                 (Some(s), true) if done && !s.done => s.text.clone(),
-                (_, true) => return,
-                (Some(_), false) if started && !emitted && !forced => return,
+                (_, true) => return "mesma",
+                // Você já está falando: a tela não troca. A versão inteira vai como aviso.
+                (Some(s), false) if started && !emitted && !forced => {
+                    if !done || s.text == text {
+                        return "descartada: você já estava falando";
+                    }
+                    let late = Answer {
+                        turn: turn_index,
+                        t_ms,
+                        question,
+                        text: text.to_string(),
+                        latency_ms,
+                        done: true,
+                        late: true,
+                    };
+                    drop(st);
+                    (self.emit)(AnalysisEvent::Answer { answer: late });
+                    return "tardia: oferecida como aviso";
+                }
                 // Uma reescrita só toma o lugar quando já tem um começo pra ler.
                 (Some(_), false)
                     if !emitted && !done && text.chars().count() < REWRITE_MIN_CHARS =>
                 {
-                    return;
+                    return "aguardando";
                 }
-                (Some(s), false) if s.text == text && s.done == done => return,
+                (Some(s), false) if s.text == text && s.done == done => return "mostrada",
                 _ => text.to_string(),
             };
             st.suggest.emitted = true;
@@ -916,6 +1030,7 @@ impl Analyzer {
                 text,
                 latency_ms,
                 done,
+                late: false,
             }
         };
         if done {
@@ -928,6 +1043,7 @@ impl Analyzer {
             );
         }
         (self.emit)(AnalysisEvent::Answer { answer });
+        "mostrada"
     }
 
     fn apply(&self, value: &Value, answer: &[Segment], current: bool) {

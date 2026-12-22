@@ -1,0 +1,271 @@
+/* A cara do app: escuro quente, vidro translúcido sobre um brilho laranja, botões em pílula
+   com degradê e Poppins. Os componentes continuam sendo do Radix Themes; aqui só se trocam
+   os tokens e o acabamento. Tudo que é do tema escuro fica em `.dark`, porque na impressão
+   do parecer o app passa pro claro. */
+
+.radix-themes {
+  --default-font-family: "Poppins", "Segoe UI", system-ui, sans-serif;
+  --heading-font-family: var(--default-font-family);
+  /* Só os pesos 400, 500 e 600 vêm junto com o app. */
+  --font-weight-bold: 600;
+}
+
+.radix-themes.dark {
+  --color-background: #161413;
+  --color-panel-translucent: rgba(40, 34, 31, 0.56);
+  --color-panel-solid: rgba(30, 26, 24, 0.96);
+  --color-surface: rgba(255, 255, 255, 0.05);
+  --backdrop-filter-panel: blur(26px) saturate(150%);
+
+  --glass-border: rgba(255, 255, 255, 0.09);
+  --glass-fill: rgba(255, 255, 255, 0.055);
+  --brand-gradient: linear-gradient(100deg, #f77f1e 0%, #ee5b25 55%, #de3f2e 100%);
+  --brand-glow: 0 8px 20px -10px rgba(240, 90, 36, 0.8);
+
+  --base-card-surface-box-shadow: 0 0 0 1px var(--glass-border), inset 0 1px 0 0 rgba(255, 255, 255, 0.05);
+  --base-card-surface-hover-box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.16);
+  --base-card-surface-active-box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.13);
+
+  color-scheme: dark;
+}
+
+/* Barra de rolagem: um traço fino de vidro, sem trilho. */
+.dark ::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+
+.dark ::-webkit-scrollbar-track,
+.dark ::-webkit-scrollbar-corner {
+  background: transparent;
+}
+
+.dark ::-webkit-scrollbar-thumb {
+  border: 3px solid transparent;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.2);
+  background-clip: content-box;
+}
+
+.dark ::-webkit-scrollbar-thumb:hover {
+  background: rgba(255, 255, 255, 0.36);
+  background-clip: content-box;
+}
+
+.dark ::selection {
+  background: rgba(247, 107, 21, 0.4);
+}
+
+/* Fundo: dois brilhos nos cantos, parados enquanto o conteúdo rola por cima. */
+.dark .shell {
+  --shell-fill: var(--color-background);
+  background:
+    radial-gradient(78% 36% at 110% -8%, rgba(247, 111, 24, 0.5), rgba(247, 111, 24, 0.1) 58%, transparent 80%),
+    radial-gradient(74% 32% at -14% 108%, rgba(228, 70, 40, 0.4), rgba(228, 70, 40, 0.06) 60%, transparent 80%),
+    var(--shell-fill);
+  box-shadow: inset 0 0 0 1px var(--glass-border);
+}
+
+/* No app a janela é transparente de verdade: dá pra ver o que está atrás, escurecido. Os
+   cards continuam mais fechados, que é onde se lê. */
+.tauri .radix-themes.dark:where([data-is-root-theme="true"]) {
+  background-color: transparent;
+}
+
+.tauri .dark .shell {
+  --shell-fill: rgba(20, 18, 17, 0.78);
+}
+
+/* O desfoque do vidro só alcança o que é do app, não a área de trabalho. Com a janela
+   transparente os cards fecham mais, pra o que está atrás não brigar com o texto. */
+.tauri .radix-themes.dark {
+  --color-panel-translucent: rgba(34, 29, 27, 0.76);
+}
+
+.tauri .dark .answer-card::before {
+  background-color: rgba(30, 25, 23, 0.9);
+}
+
+/* Barra de cima: alça de arrastar, nome e os três botões da janela. */
+.titlebar {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex: none;
+  height: 40px;
+  padding: 0 var(--space-3) 0 var(--space-4);
+  user-select: none;
+}
+
+.titlebar > span {
+  pointer-events: none;
+}
+
+.titlebar-mark {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background-image: var(--brand-gradient);
+  box-shadow: 0 0 10px 0 rgba(240, 90, 36, 0.8);
+}
+
+.titlebar-name {
+  font-size: 13px;
+  font-weight: var(--font-weight-medium);
+  letter-spacing: 0.01em;
+  color: var(--gray-12);
+}
+
+.titlebar-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--gray-11);
+}
+
+.titlebar-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: var(--glass-fill);
+  box-shadow: inset 0 0 0 1px var(--glass-border);
+  color: var(--gray-11);
+  cursor: pointer;
+  transition: background-color 0.15s ease-out, color 0.15s ease-out;
+}
+
+.titlebar-button:hover {
+  background: rgba(255, 255, 255, 0.12);
+  color: var(--gray-12);
+}
+
+.titlebar-button.close:hover {
+  background: var(--red-9);
+  color: #fff;
+}
+
+.titlebar-button:focus-visible {
+  outline: 2px solid var(--focus-8);
+  outline-offset: 1px;
+}
+
+/* Cards: cantos largos e uma sombra que solta o vidro do fundo. */
+.dark .rt-Card {
+  --card-border-radius: 20px;
+  box-shadow: 0 18px 36px -26px rgba(0, 0, 0, 0.85);
+}
+
+.dark .rt-Card:where(.rt-r-size-1) {
+  --card-border-radius: 18px;
+}
+
+/* Abas: uma cápsula de vidro, com a aba atual em degradê. */
+.dark .rt-TabsList {
+  box-shadow: inset 0 0 0 1px var(--glass-border);
+  background: var(--glass-fill);
+  backdrop-filter: var(--backdrop-filter-panel);
+  border-radius: 999px;
+  padding: 4px;
+  justify-content: space-between;
+  font-size: 13px;
+  --tab-height: 32px;
+  --tab-padding-x: 0px;
+  --tab-inner-padding-x: 10px;
+  --tab-inner-padding-y: 6px;
+  --tab-inner-border-radius: 999px;
+}
+
+.dark .rt-TabsTrigger::before {
+  display: none;
+}
+
+.dark .rt-TabsTrigger .rt-BaseTabListTriggerInner {
+  transition: background-color 0.15s ease-out, color 0.15s ease-out;
+}
+
+.dark .rt-TabsTrigger:where([data-state="active"]) {
+  color: #fff;
+}
+
+.dark .rt-TabsTrigger:where([data-state="active"]) .rt-BaseTabListTriggerInner {
+  background-image: var(--brand-gradient);
+  box-shadow: var(--brand-glow), inset 0 1px 0 0 rgba(255, 255, 255, 0.22);
+}
+
+/* Botão principal: degradê laranja com um brilho embaixo. */
+.dark .rt-BaseButton:where(.rt-variant-solid):where([data-accent-color="orange"], :not([data-accent-color])):not(:disabled, [data-disabled]) {
+  background-image: var(--brand-gradient);
+  box-shadow: var(--brand-glow), inset 0 1px 0 0 rgba(255, 255, 255, 0.22);
+  color: #fff;
+}
+
+.dark .rt-BaseButton:where(.rt-variant-solid) {
+  font-weight: var(--font-weight-medium);
+}
+
+/* Botões secundários: vidro com contorno fino. */
+.dark .rt-BaseButton:where(.rt-variant-soft):where([data-accent-color="gray"]):not(:disabled, [data-disabled]) {
+  background-color: var(--glass-fill);
+  box-shadow: inset 0 0 0 1px var(--glass-border);
+}
+
+.dark .rt-BaseButton:where(.rt-variant-soft):where([data-accent-color="gray"]):not(:disabled, [data-disabled]):hover {
+  background-color: rgba(255, 255, 255, 0.1);
+}
+
+.dark .rt-BaseButton:where(.rt-variant-soft):where([data-accent-color="orange"], :not([data-accent-color])):not(:disabled, [data-disabled]) {
+  box-shadow: inset 0 0 0 1px rgba(247, 120, 40, 0.3);
+}
+
+/* Campos de texto longos não viram pílula. */
+.dark .rt-TextAreaRoot {
+  border-radius: 14px;
+}
+
+.dark .rt-TextAreaRoot :where(textarea) {
+  border-radius: inherit;
+}
+
+/* Menus e listas suspensas: o mesmo vidro, mais fechado pra ler por cima de qualquer coisa. */
+/* Estes saem da árvore do app (portal) e carregam o próprio `.dark`. */
+.dark.rt-BaseMenuContent,
+.dark.rt-SelectContent,
+.dark.rt-PopoverContent {
+  backdrop-filter: blur(26px) saturate(150%);
+  border-radius: 16px;
+  box-shadow: 0 0 0 1px var(--glass-border), 0 24px 48px -20px rgba(0, 0, 0, 0.9);
+}
+
+.dark .rt-BaseMenuItem,
+.dark .rt-SelectItem {
+  border-radius: 10px;
+}
+
+/* Opção comprida quebra a linha em vez de vazar pra fora da janela. */
+.dark.rt-SelectContent {
+  max-width: min(var(--radix-select-content-available-width, 100vw), calc(100vw - 24px));
+}
+
+.dark .rt-SelectItem {
+  height: auto;
+  min-height: var(--select-item-height);
+  padding-top: 5px;
+  padding-bottom: 5px;
+  white-space: normal;
+  line-height: 1.3;
+}
+
+.dark .rt-CalloutRoot {
+  border-radius: 16px;
+  backdrop-filter: var(--backdrop-filter-panel);
+}
+
+.dark .rt-Heading {
+  letter-spacing: -0.01em;
+}
