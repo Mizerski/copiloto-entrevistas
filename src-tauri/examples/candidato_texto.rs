@@ -86,6 +86,9 @@ fn main() {
         }),
     );
     let _ = slot.set(analyzer.clone());
+    analyzer.prepare();
+    // Dá tempo das falas preparadas chegarem antes da primeira pergunta.
+    std::thread::sleep(Duration::from_secs(2));
 
     // Os balões chegam por outra thread enquanto o roteiro anda.
     let printer = std::thread::spawn(move || {

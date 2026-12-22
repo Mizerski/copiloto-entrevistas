@@ -49,7 +49,13 @@ fn handle(stream: TcpStream) -> std::io::Result<()> {
     if request["stream"] == true {
         return stream_answer(stream, user);
     }
-    let content = if system.contains("\"cobertura\"") {
+    let content = if system.contains("\"apresentacao\"") {
+        json!({
+            "apresentacao": "Fala preparada de apresentação.\n\nSegundo parágrafo com **um destaque**.",
+            "motivo_vaga": "Fala preparada do motivo da vaga.",
+            "ponto_forte": "", "ponto_fraco": "", "saida": "", "futuro": "", "perguntas": ""
+        })
+    } else if system.contains("\"cobertura\"") {
         analysis(system, user)
     } else if system.contains("\"competencias\"") {
         notes(user)

@@ -89,6 +89,11 @@ const MIGRATIONS: &[&str] = &[
         updated_at INTEGER NOT NULL
     );
     ",
+    "
+    -- Do pedido até o primeiro pedaço de texto (só nas chamadas em streaming). É o
+    -- atraso que a pessoa sente; latency_ms é até o fim da resposta.
+    ALTER TABLE llm_usage ADD COLUMN first_token_ms INTEGER;
+    ",
 ];
 
 /// Versão do esquema que cria a tabela de kits (e recebe os kits de exemplo).
@@ -584,8 +589,8 @@ impl Db {
             .unwrap()
             .execute(
                 "INSERT INTO llm_usage (session_id, purpose, model, input_tokens, output_tokens,
-                                        cached_tokens, latency_ms)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                                        cached_tokens, latency_ms, first_token_ms)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
                 params![
                     session_id,
                     purpose,
@@ -593,7 +598,8 @@ impl Db {
                     u.input_tokens as i64,
                     u.output_tokens as i64,
                     u.cached_tokens as i64,
-                    u.latency_ms as i64
+                    u.latency_ms as i64,
+                    u.first_token_ms.map(|ms| ms as i64)
                 ],
             )
             .map_err(err)?;

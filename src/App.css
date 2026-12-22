@@ -77,8 +77,26 @@ body,
   }
 }
 
+/* Sinal de saúde da sessão, no menu da engrenagem. */
+.health-dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  margin-right: var(--space-1);
+  border-radius: 50%;
+  background: var(--green-9);
+}
+
+.health-dot.amber {
+  background: var(--amber-9);
+}
+
+.health-dot.red {
+  background: var(--red-9);
+}
+
 .meter-label {
-  width: 84px;
+  width: 30px;
   flex: none;
 }
 
@@ -102,6 +120,48 @@ body,
   flex: 1 1 260px;
   min-height: 260px;
   display: flex;
+}
+
+/* Entrevista em andamento: a tela cabe na janela, sem rolar a página. A resposta fica com
+   a altura que sobra e rola por dentro; a transcrição vira uma faixa embaixo. */
+.content.fill,
+.live.running {
+  flex: 1 1 0;
+  min-height: 0;
+}
+
+.live.running > .answer-card {
+  flex: 1 1 0;
+  min-height: 220px;
+}
+
+.live.running > .transcript-card {
+  flex: 0 0 170px;
+  min-height: 0;
+}
+
+.answer-card {
+  display: flex;
+  flex-direction: column;
+}
+
+.answer-card > .rt-Flex {
+  flex: 1;
+  min-height: 0;
+}
+
+.answer-scroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  padding-right: var(--space-2);
+}
+
+/* A pergunta diz se a resposta na tela ainda vale: precisa dar pra ler de relance. */
+.answer-question.asked {
+  color: var(--gray-11);
+  line-height: 1.35;
 }
 
 .transcript-scroll {
@@ -230,12 +290,11 @@ body,
 .balloon-text p {
   transition: opacity 0.3s ease-out;
   border-left: 2px solid transparent;
-  margin-left: -10px;
   padding-left: 8px;
 }
 
 .balloon-text p.spoken {
-  opacity: 0.4;
+  opacity: 0.55;
 }
 
 .balloon-text p.next {
@@ -262,6 +321,13 @@ body,
   to {
     visibility: hidden;
   }
+}
+
+/* Aviso de pergunta nova enquanto você ainda lê a resposta atual. */
+.held-notice {
+  padding: var(--space-1) var(--space-2);
+  border-radius: var(--radius-2);
+  background: var(--orange-a3);
 }
 
 .live-question {

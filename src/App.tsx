@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
@@ -10,6 +10,7 @@ import {
   Callout,
   Card,
   Checkbox,
+  DropdownMenu,
   Flex,
   IconButton,
   Progress,
@@ -23,6 +24,7 @@ import {
 } from "@radix-ui/themes";
 import {
   ExclamationTriangleIcon,
+  GearIcon,
   PauseIcon,
   PlayIcon,
   ReloadIcon,
@@ -99,6 +101,38 @@ function SwitchRow({ label, checked, onChange, disabled }: {
 }
 
 const READING_KEY = "copiloto.so-resposta";
+const FOCUS_KEY = "copiloto.foco";
+const LENGTH_KEY = "copiloto.tamanho";
+const LENGTHS = [
+  { value: "curta", label: "Curtas", detail: "metade do tamanho" },
+  { value: "normal", label: "Normais", detail: "uns 30 segundos de fala" },
+  { value: "detalhada", label: "Detalhadas", detail: "mais exemplo e contexto" },
+];
+/** Quanto dura o teste de áudio da preparação. */
+const AUDIO_TEST_MS = 5_000;
+/** Acima disso, a tela avisa que a transcrição ou a resposta está lenta. */
+const SLOW_STT_MS = 2_500;
+const SLOW_ANSWER_MS = 3_000;
+
+function loadLength() {
+  try {
+    const saved = localStorage.getItem(LENGTH_KEY);
+    return LENGTHS.some((l) => l.value === saved) ? saved! : "normal";
+  } catch {
+    return "normal";
+  }
+}
+/** Na barra da sessão o espaço é curto; o nome inteiro fica na dica do mouse. */
+const METER_LABEL: Record<Source, string> = { mic: "Você", sistema: "Entr." };
+
+/** Ligado por padrão: durante a entrevista, só o que serve pra ler. */
+function loadFocus() {
+  try {
+    return localStorage.getItem(FOCUS_KEY) !== "0";
+  } catch {
+    return true;
+  }
+}
 
 function loadReading() {
   try {
@@ -137,8 +171,8 @@ function LevelMeters({ active }: { active: boolean }) {
     <Flex direction="column" gap="1" className="grow" minWidth="0">
       {SOURCES.map((s) => (
         <Flex key={s} align="center" gap="2">
-          <Text size="1" color="gray" className="meter-label">
-            {SOURCE_LABEL[s]}
+          <Text size="1" color="gray" className="meter-label" title={SOURCE_LABEL[s]}>
+            {METER_LABEL[s]}
           </Text>
           <Progress size="1" value={meterPercent(levels[s])} color="green" className="meter" />
         </Flex>
@@ -166,6 +200,10 @@ function App() {
   const [profileId, setProfileId] = useState("");
   const [jobDescription, setJobDescription] = useState("");
   const [candidateAware, setCandidateAware] = useState(false);
+  const [answerLength, setAnswerLength] = useState(loadLength);
+  /** Teste de áudio: rodando, ou o que cada lado captou (null = lado não testado). */
+  const [audioTest, setAudioTest] = useState<"running" | Record<Source, boolean | null> | null>(null);
+  const heardInTest = useRef<Record<Source, boolean>>({ mic: false, sistema: false });
 
   // Sessão
   const [startedAt, setStartedAt] = useState(0);
@@ -177,9 +215,13 @@ function App() {
   const [latency, setLatency] = useState<Record<Source, number[]>>({ mic: [], sistema: [] });
   const [echoes, setEchoes] = useState(0);
   const [reconnecting, setReconnecting] = useState<Source | null>(null);
+  /** Falhas que param a resposta ou a transcrição: ficam na tela, não só no registro. */
+  const [llmError, setLlmError] = useState<string | null>(null);
+  const [sttError, setSttError] = useState<string | null>(null);
   const [answers, setAnswers] = useState<Answer[]>([]);
   const [question, setQuestion] = useState<{ turn: number; question: string } | null>(null);
   const [readingOnly, setReadingOnly] = useState(loadReading);
+  const [focus, setFocus] = useState(loadFocus);
   const [marks, setMarks] = useState<Mark[]>([]);
   const [paused, setPaused] = useState(false);
   const [onTop, setOnTop] = useState(false);
@@ -229,6 +271,7 @@ function App() {
     const subscriptions = [
       listen<CaptureEvent>("captura", ({ payload: e }) => {
         if (e.kind === "level") {
+          if (e.rms > HEARD_RMS) heardInTest.current[e.source] = true;
           if (e.source === "sistema" && e.rms > HEARD_RMS) heardSistema.current = true;
         }
         else if (e.kind === "started") addLog(`${SOURCE_LABEL[e.source]}: capturando (${e.format})`);
@@ -251,6 +294,8 @@ function App() {
           setReconnecting(e.source);
           addLog(`${SOURCE_LABEL[e.source]}: reconectando (tentativa ${e.attempt}): ${e.message}`);
         } else if (e.kind === "error") {
+          setReconnecting(null);
+          setSttError(`${SOURCE_LABEL[e.source]}: ${e.message}`);
           addLog(`${SOURCE_LABEL[e.source]}: transcrição: ${e.message}`);
         } else if (e.kind === "closed") {
           setPartials((p) => ({ ...p, [e.source]: "" }));
@@ -266,8 +311,13 @@ function App() {
       }),
       listen<AnalysisEvent>("analise", ({ payload: e }) => {
         if (e.kind === "question") setQuestion({ turn: e.turn, question: e.question });
-        else if (e.kind === "answer") setAnswers((list) => upsertAnswer(list, e.answer));
-        else if (e.kind === "status" && e.state === "erro") addLog(`Análise: ${e.message}`);
+        else if (e.kind === "answer") {
+          setLlmError(null);
+          setAnswers((list) => upsertAnswer(list, e.answer));
+        } else if (e.kind === "status" && e.state === "erro") {
+          setLlmError(e.message ?? "erro desconhecido");
+          addLog(`Análise: ${e.message}`);
+        } else if (e.kind === "status" && e.state === "ok") setLlmError(null);
       }),
       listen<number>("marcacao", ({ payload }) => {
         setMarks((list) => [...list, { id: -Date.now(), tMs: payload, kind: "mark", note: null }]);
@@ -295,6 +345,35 @@ function App() {
     }
   }
 
+  function chooseLength(value: string) {
+    setAnswerLength(value);
+    try {
+      localStorage.setItem(LENGTH_KEY, value);
+    } catch {
+      // Sem armazenamento, a escolha só vale até fechar o app.
+    }
+  }
+
+  /** Capta os dois lados por alguns segundos, sem transcrever, e diz se chegou som. */
+  async function testAudio() {
+    heardInTest.current = { mic: false, sistema: false };
+    setAudioTest("running");
+    try {
+      await invoke("mic_test", { micId: micId || null, appPid: appPid ? Number(appPid) : null, on: true });
+      await new Promise((resolve) => setTimeout(resolve, AUDIO_TEST_MS));
+      setAudioTest({ mic: heardInTest.current.mic, sistema: appPid ? heardInTest.current.sistema : null });
+    } catch (e) {
+      addLog(`Teste de áudio: ${e}`);
+      setAudioTest(null);
+    } finally {
+      await invoke("mic_test", { on: false }).catch(() => {});
+    }
+  }
+
+  const redoAnswer = useCallback((shorter: boolean) => {
+    invoke("redo_answer", { shorter }).catch((e) => setLlmError(String(e)));
+  }, []);
+
   function otherSideLabel() {
     if (replayFile) return `replay: ${fileName(replayFile)}`;
     if (appPid === DESKTOP) return "áudio do PC";
@@ -307,6 +386,8 @@ function App() {
     setLatency({ mic: [], sistema: [] });
     setEchoes(0);
     setReconnecting(null);
+    setLlmError(null);
+    setSttError(null);
     setAnswers([]);
     setQuestion(null);
     setMarks([]);
@@ -322,6 +403,7 @@ function App() {
           keyterms: keyterms.split(",").map((t) => t.trim()).filter(Boolean),
           profileId: Number(profileId),
           jobDescription,
+          answerLength,
         },
       });
       setSessionId(started.sessionId);
@@ -394,6 +476,15 @@ function App() {
     }
   }
 
+  function toggleFocus(value: boolean) {
+    setFocus(value);
+    try {
+      localStorage.setItem(FOCUS_KEY, value ? "1" : "0");
+    } catch {
+      // Sem armazenamento, a escolha só vale até fechar o app.
+    }
+  }
+
   async function toggleHidden(value: boolean) {
     await getCurrentWindow().setContentProtected(value);
     setHidden(value);
@@ -445,6 +536,9 @@ function App() {
           <Field label="Vaga" hint="Cole a descrição. Ajuda a ligar suas respostas aos requisitos.">
             <TextArea rows={3} value={jobDescription} onChange={(e) => setJobDescription(e.target.value)} />
           </Field>
+          <Field label="Tamanho das respostas" hint="Na sessão dá pra pedir uma versão mais curta de cada resposta.">
+            <Picker value={answerLength} options={LENGTHS} onChange={chooseLength} />
+          </Field>
         </Section>
 
       <Section title="Áudio">
@@ -477,6 +571,49 @@ function App() {
         >
           <TextField.Root value={keyterms} onChange={(e) => setKeyterms(e.target.value)} />
         </Field>
+        <Flex direction="column" gap="2">
+          <Flex align="center" gap="3">
+            <Button
+              variant="soft"
+              color="gray"
+              onClick={testAudio}
+              disabled={audioTest === "running" || replayFile !== null}
+              loading={audioTest === "running"}
+            >
+              Testar áudio (5 s)
+            </Button>
+            {audioTest === "running" && <LevelMeters active />}
+          </Flex>
+          {audioTest === "running" && (
+            <Text size="1" color="gray">
+              Fale alguma coisa{appPid ? " e deixe tocar som na chamada" : ""}.
+            </Text>
+          )}
+          {audioTest && audioTest !== "running" && (
+            <Flex direction="column" gap="1">
+              {SOURCES.filter((s) => audioTest[s] !== null).map((s) => (
+                <Text key={s} size="2" color={audioTest[s] ? "green" : "red"}>
+                  {SOURCE_LABEL[s]}: {audioTest[s] ? "chegou som" : "nenhum som"}
+                </Text>
+              ))}
+              {audioTest.mic === false && (
+                <Text size="1" color="gray">
+                  Confira se o microfone escolhido é o certo e se não está no mudo.
+                </Text>
+              )}
+              {audioTest.sistema === false && (
+                <Text size="1" color="gray">
+                  A chamada precisa estar tocando som durante o teste. Se estava, escolha "Todo o áudio do PC".
+                </Text>
+              )}
+              {audioTest.sistema === null && (
+                <Text size="1" color="gray">
+                  Escolha o app da chamada pra testar também o lado do entrevistador.
+                </Text>
+              )}
+            </Flex>
+          )}
+        </Flex>
         <SwitchRow label="Salvar WAV de debug" checked={saveWav} onChange={setSaveWav} />
       </Section>
 
@@ -507,10 +644,42 @@ function App() {
     </Flex>
   );
 
+  // Modo foco: na entrevista, a aba Sessão fica só com a barra, a resposta e a transcrição.
+  const focused = phase === "running" && focus && tab === "sessao";
+
+  const noInterviewerSound =
+    phase === "running" && hasOtherSide.current && !heardSistema.current && now - startedAt > SILENCE_WARNING_MS;
+  const slowStt = Math.max(...SOURCES.map((s) => average(latency[s]) ?? 0));
+  const slowAnswer = average(answers.map((a) => a.latencyMs)) ?? 0;
+  // Um sinal só: o pior problema de agora. A engrenagem muda de cor e o menu diz qual é.
+  const health: { color: "gray" | "amber" | "red"; text: string } =
+    phase !== "running"
+      ? { color: "gray", text: "Sessão encerrada" }
+      : sttError
+        ? { color: "red", text: "A transcrição parou" }
+        : llmError
+          ? { color: "red", text: "A resposta não veio" }
+          : reconnecting
+            ? { color: "amber", text: "Reconectando a transcrição" }
+            : paused
+              ? { color: "amber", text: "Transcrição pausada" }
+              : noInterviewerSound
+                ? { color: "amber", text: "Sem som do entrevistador" }
+                : slowStt > SLOW_STT_MS
+                  ? { color: "amber", text: `Transcrição lenta (${formatMs(slowStt)})` }
+                  : slowAnswer > SLOW_ANSWER_MS
+                    ? { color: "amber", text: `Respostas lentas (${formatMs(slowAnswer)})` }
+                    : { color: "gray", text: "Tudo certo" };
+
   const liveView = (
-    <Flex direction="column" gap="3" className="live">
+    <Flex
+      direction="column"
+      gap="3"
+      className={phase === "running" ? "live running" : "live"}
+      display={tab === "sessao" ? "flex" : "none"}
+    >
       <Card size="1">
-        <Flex align="center" gap="3">
+        <Flex align="center" gap="2">
           {phase === "running" ? (
             <Badge size="2" color={paused ? "gray" : "red"} variant="soft" className="tabular">
               <span className={`rec-dot ${paused ? "paused" : ""}`} /> {formatClock(now - startedAt)}
@@ -521,6 +690,66 @@ function App() {
             </Text>
           )}
           <LevelMeters active={phase === "running"} />
+          {phase === "running" && (
+            <>
+              <Tooltip content="Marcar este momento (Ctrl+Shift+M, mesmo com a chamada na frente)">
+                <IconButton variant="soft" color="gray" onClick={markMoment} aria-label="Marcar este momento">
+                  <StarIcon />
+                </IconButton>
+              </Tooltip>
+              <Tooltip content={paused ? "Retomar a transcrição" : "Pausar a transcrição"}>
+                <IconButton
+                  variant="soft"
+                  color={paused ? "orange" : "gray"}
+                  onClick={togglePause}
+                  aria-label={paused ? "Retomar a transcrição" : "Pausar a transcrição"}
+                >
+                  {paused ? <PlayIcon /> : <PauseIcon />}
+                </IconButton>
+              </Tooltip>
+            </>
+          )}
+          <DropdownMenu.Root>
+            <DropdownMenu.Trigger>
+              <IconButton
+                variant={health.color === "gray" ? "soft" : "solid"}
+                color={health.color}
+                aria-label={`Opções da tela. ${health.text}`}
+                title={health.text}
+              >
+                <GearIcon />
+              </IconButton>
+            </DropdownMenu.Trigger>
+            <DropdownMenu.Content align="end">
+              <DropdownMenu.Label>
+                <span className={`health-dot ${health.color}`} /> {health.text}
+              </DropdownMenu.Label>
+              <DropdownMenu.Separator />
+              <DropdownMenu.CheckboxItem checked={onTop} onCheckedChange={toggleOnTop}>
+                Sempre no topo
+              </DropdownMenu.CheckboxItem>
+              <DropdownMenu.CheckboxItem checked={hidden} onCheckedChange={toggleHidden}>
+                Esconder do compartilhamento de tela
+              </DropdownMenu.CheckboxItem>
+              <DropdownMenu.CheckboxItem checked={!readingOnly} onCheckedChange={(v) => toggleReading(!v)}>
+                Mostrar a transcrição
+              </DropdownMenu.CheckboxItem>
+              <DropdownMenu.CheckboxItem checked={focus} onCheckedChange={toggleFocus}>
+                Modo foco (esconde as abas)
+              </DropdownMenu.CheckboxItem>
+              <DropdownMenu.Separator />
+              <DropdownMenu.Label className="tabular">
+                latência{" "}
+                {SOURCES.map((s) => `${SOURCE_LABEL[s].toLowerCase()} ${formatMs(average(latency[s]))}`).join(", ")}
+                {echoes > 0 ? ` · ${echoes} ecos` : ""}
+              </DropdownMenu.Label>
+              {answers.length > 0 && (
+                <DropdownMenu.Label className="tabular">
+                  resposta: {formatMs(average(answers.map((a) => a.latencyMs)))} até a primeira palavra
+                </DropdownMenu.Label>
+              )}
+            </DropdownMenu.Content>
+          </DropdownMenu.Root>
           {phase === "running" && (
             <Button color="red" onClick={stop}>
               <StopIcon /> Parar
@@ -539,10 +768,7 @@ function App() {
         </Flex>
       </Card>
 
-      {phase === "running" &&
-        hasOtherSide.current &&
-        !heardSistema.current &&
-        now - startedAt > SILENCE_WARNING_MS && (
+      {noInterviewerSound && (
           <Callout.Root color="amber" size="1">
             <Callout.Icon>
               <ExclamationTriangleIcon />
@@ -554,20 +780,6 @@ function App() {
             </Callout.Text>
           </Callout.Root>
         )}
-
-      {phase === "running" && (
-        <Flex align="center" gap="2" wrap="wrap">
-          <Tooltip content="Ctrl+Shift+M funciona com a chamada em primeiro plano">
-            <Button variant="soft" color="gray" onClick={markMoment}>
-              <StarIcon /> Marcar
-            </Button>
-          </Tooltip>
-          <Button variant="soft" color={paused ? "orange" : "gray"} onClick={togglePause}>
-            {paused ? <PlayIcon /> : <PauseIcon />}
-            {paused ? "Retomar" : "Pausar transcrição"}
-          </Button>
-        </Flex>
-      )}
 
       {phase === "done" && finished && (
         <div className="print-area">
@@ -586,13 +798,35 @@ function App() {
         </Callout.Root>
       )}
 
+      {phase === "running" && sttError && (
+        <Callout.Root color="red" size="1">
+          <Callout.Icon>
+            <ExclamationTriangleIcon />
+          </Callout.Icon>
+          <Callout.Text>A transcrição parou ({sttError}). Pare e inicie a sessão de novo.</Callout.Text>
+        </Callout.Root>
+      )}
+      {phase === "running" && llmError && (
+        <Callout.Root color="red" size="1">
+          <Callout.Icon>
+            <ExclamationTriangleIcon />
+          </Callout.Icon>
+          <Callout.Text>
+            A resposta não veio: {llmError}. O app tenta de novo na próxima pergunta.
+          </Callout.Text>
+        </Callout.Root>
+      )}
+
       {phase === "running" && (
         <AnswerFeed
           answers={answers}
           question={question}
+          active={tab === "sessao"}
+          onRedo={redoAnswer}
           waiting={segments.some((s) => s.source === "sistema")}
           segments={segments}
-          micPartial={partials.mic}
+          // Com o entrevistador falando, parcial no microfone quase sempre é eco.
+          micPartial={partials.sistema ? "" : partials.mic}
         />
       )}
 
@@ -606,20 +840,12 @@ function App() {
         </Card>
       )}
 
-      <Flex direction="column" gap="2">
-        <Text size="1" color="gray" className="tabular">
-          latência {SOURCES.map((s) => `${SOURCE_LABEL[s].toLowerCase()} ${formatMs(average(latency[s]))}`).join(", ")}
-          {echoes > 0 ? ` · ${echoes} ecos descartados` : ""}
-        </Text>
-        <Flex gap="4" wrap="wrap">
-          <SwitchRow label="Sempre no topo" checked={onTop} onChange={toggleOnTop} />
-          <SwitchRow label="Esconder do compartilhamento de tela" checked={hidden} onChange={toggleHidden} />
-          <SwitchRow label="Só a resposta (esconde a transcrição)" checked={readingOnly} onChange={toggleReading} />
-        </Flex>
+      {!focused && phase === "running" && (
         <Text size="1" color="gray">
-          Dica: com Sempre no topo, deixe a janela logo abaixo da câmera. Assim você lê olhando quase pra lente.
+          Dica: com Sempre no topo (na engrenagem), deixe a janela logo abaixo da câmera. Assim você lê olhando
+          quase pra lente.
         </Text>
-      </Flex>
+      )}
     </Flex>
   );
 
@@ -646,7 +872,7 @@ function App() {
           if (v === "sessao" && phase === "setup") refreshSetup();
         }}
       >
-        <Tabs.List size="2" className="no-print">
+        <Tabs.List size="2" className="no-print" style={focused ? { display: "none" } : undefined}>
           <Tabs.Trigger value="sessao">
             Sessão
             {phase === "running" && <span className="rec-dot tab-dot" />}
@@ -657,14 +883,17 @@ function App() {
         </Tabs.List>
       </Tabs.Root>
 
-      <Box className="content">
-        {tab === "sessao" && (phase === "setup" ? setupView : liveView)}
+      <Box className={phase === "running" && tab === "sessao" ? "content fill" : "content"}>
+        {tab === "sessao" && phase === "setup" && setupView}
+        {/* Fica montada: trocar de aba no meio da entrevista não muda a resposta que você
+            estava lendo nem a posição da transcrição. */}
+        {phase !== "setup" && liveView}
         {tab === "historico" && <History />}
         {tab === "perfil" && <Profiles onChanged={refreshSetup} />}
         {tab === "config" && <Settings onLog={addLog} />}
       </Box>
 
-      <details className="disclosure log no-print">
+      <details className="disclosure log no-print" hidden={focused}>
         <summary>
           <Text size="1" color="gray">
             Registro

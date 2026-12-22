@@ -137,6 +137,22 @@ honestidade e conta o mais próximo que a pessoa já fez.
 MESMA, sem mais nada.
 - A transcrição é automática e pode ter palavras erradas.";
 
+/// O tamanho de resposta que a pessoa escolheu na tela, como instrução junto do perfil.
+/// `None` no tamanho normal.
+pub fn length_note(length: &str) -> Option<&'static str> {
+    match length {
+        "curta" => Some(
+            "A pessoa pediu respostas curtas: use no máximo metade dos limites de palavras das \
+             instruções e vá direto ao ponto.",
+        ),
+        "detalhada" => Some(
+            "A pessoa pediu respostas mais completas: pode usar até uma vez e meia os limites de \
+             palavras das instruções, com mais detalhe concreto do perfil.",
+        ),
+        _ => None,
+    }
+}
+
 /// Vai junto do prompt do parecer quando quem usou o app foi o candidato.
 pub const NOTES_NOTE: &str = "\n\nQuem vai ler este parecer é a própria pessoa entrevistada, \
 que usou o app do lado dela numa entrevista real: escreva as frases das evidências falando com \

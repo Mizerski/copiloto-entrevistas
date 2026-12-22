@@ -83,6 +83,9 @@ struct StartRequest {
     /// A descrição da vaga, colada.
     #[serde(default)]
     job_description: String,
+    /// `curta`, `normal` ou `detalhada`.
+    #[serde(default)]
+    answer_length: String,
 }
 
 #[derive(Serialize)]
@@ -148,9 +151,16 @@ async fn start_session(
         side: Some("candidato".to_string()),
         ..Default::default()
     };
+    let profile_text = match profile::length_note(&request.answer_length) {
+        Some(note) => format!(
+            "{}\n\n## Tamanho das respostas\n{note}\n",
+            profile_row.markdown
+        ),
+        None => profile_row.markdown,
+    };
     let analysis = Some(AnalysisSetup {
         llm,
-        profile: profile_row.markdown,
+        profile: profile_text,
         job: request.job_description,
     });
 
@@ -205,12 +215,14 @@ async fn stop_session(app: AppHandle, state: State<'_, AppState>) -> Result<(), 
     Ok(())
 }
 
-/// Liga ou desliga o teste de microfone (só nível, nada sai do computador).
+/// Liga ou desliga o teste de áudio (só nível, nada sai do computador). Com `app_pid`,
+/// testa também o lado do entrevistador (0 = todo o áudio do PC).
 #[tauri::command]
 async fn mic_test(
     app: AppHandle,
     state: State<'_, AppState>,
     mic_id: Option<String>,
+    app_pid: Option<u32>,
     on: bool,
 ) -> Result<(), String> {
     let previous = state.mic_test.lock().unwrap().take();
@@ -221,7 +233,11 @@ async fn mic_test(
         let capture = Capture::start(
             CaptureConfig {
                 mic: Some(Input::Microphone(mic_id)),
-                sistema: None,
+                sistema: match app_pid {
+                    Some(0) => Some(Input::Desktop),
+                    Some(pid) => Some(Input::App(pid)),
+                    None => None,
+                },
                 wav_dir: None,
                 started_at: Instant::now(),
             },
@@ -260,6 +276,14 @@ async fn mark_moment(state: State<'_, AppState>, note: Option<String>) -> Result
     let live = state.live.lock().unwrap();
     let live = live.as_ref().ok_or("nenhuma sessão em andamento")?;
     live.mark(note.as_deref())
+}
+
+#[tauri::command]
+async fn redo_answer(state: State<'_, AppState>, shorter: bool) -> Result<(), String> {
+    let live = state.live.lock().unwrap();
+    live.as_ref()
+        .ok_or("nenhuma sessão em andamento")?
+        .redo_answer(shorter)
 }
 
 #[tauri::command]
@@ -589,6 +613,7 @@ pub fn run() {
             set_flag,
             mark_moment,
             set_paused,
+            redo_answer,
             list_profiles,
             save_profile,
             delete_profile,

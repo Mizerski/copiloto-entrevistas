@@ -15,6 +15,11 @@ const ANTHROPIC_VERSION: &str = "2023-06-01";
 /// Se o modelo recusar por política de segurança, a própria API tenta outro modelo.
 const ANTHROPIC_FALLBACK_BETA: &str = "server-side-fallback-2026-07-01";
 const TIMEOUT: Duration = Duration::from_secs(90);
+/// Entre uma pergunta e outra a conexão fica parada (você responde por minutos). Um ping
+/// a cada tanto e uma folga maior pra conexão ociosa evitam refazer TCP e TLS bem na
+/// hora da pergunta seguinte.
+const KEEP_ALIVE: Duration = Duration::from_secs(20);
+const IDLE_CONNECTION: Duration = Duration::from_secs(600);
 
 /// Modelos que aceitam o fallback automático em caso de recusa. Os outros (Haiku,
 /// modelos antigos) recusam o parâmetro, então ele só vai pra estes.
@@ -106,6 +111,8 @@ pub struct Usage {
     pub output_tokens: u64,
     pub cached_tokens: u64,
     pub latency_ms: u64,
+    /// Do pedido até o primeiro pedaço de texto; só em `stream_text`.
+    pub first_token_ms: Option<u64>,
     pub model: String,
 }
 
@@ -125,6 +132,11 @@ impl LlmClient {
         }
         let http = reqwest::Client::builder()
             .timeout(TIMEOUT)
+            .pool_idle_timeout(IDLE_CONNECTION)
+            .tcp_keepalive(KEEP_ALIVE)
+            .http2_keep_alive_interval(KEEP_ALIVE)
+            .http2_keep_alive_timeout(Duration::from_secs(10))
+            .http2_keep_alive_while_idle(true)
             .build()
             .map_err(|e| e.to_string())?;
         Ok(LlmClient {
@@ -159,11 +171,17 @@ impl LlmClient {
         mut on_text: impl FnMut(&str) + Send,
     ) -> Result<(String, Usage), String> {
         let started = Instant::now();
+        let mut first_token_ms = None;
+        let mut timed = |text: &str| {
+            first_token_ms.get_or_insert(started.elapsed().as_millis() as u64);
+            on_text(text);
+        };
         let (text, mut usage) = match self.slot.provider {
-            Provider::Anthropic => self.anthropic_stream(prompt, &mut on_text).await?,
-            Provider::Openai => self.openai_stream(prompt, &mut on_text).await?,
+            Provider::Anthropic => self.anthropic_stream(prompt, &mut timed).await?,
+            Provider::Openai => self.openai_stream(prompt, &mut timed).await?,
         };
         usage.latency_ms = started.elapsed().as_millis() as u64;
+        usage.first_token_ms = first_token_ms;
         Ok((text, usage))
     }
 
@@ -196,6 +214,7 @@ impl LlmClient {
             output_tokens: 0,
             cached_tokens: 0,
             latency_ms: 0,
+            first_token_ms: None,
             model: self.slot.model.clone(),
         };
         let mut refused = false;
@@ -271,6 +290,7 @@ impl LlmClient {
             output_tokens: 0,
             cached_tokens: 0,
             latency_ms: 0,
+            first_token_ms: None,
             model: self.slot.model.clone(),
         };
         read_sse(response, |data| {
@@ -371,6 +391,7 @@ impl LlmClient {
             output_tokens: u["output_tokens"].as_u64().unwrap_or(0),
             cached_tokens: u["cache_read_input_tokens"].as_u64().unwrap_or(0),
             latency_ms: 0,
+            first_token_ms: None,
             model: v["model"].as_str().unwrap_or(&self.slot.model).to_string(),
         };
         Ok((text, usage))
@@ -418,6 +439,7 @@ impl LlmClient {
                 .as_u64()
                 .unwrap_or(0),
             latency_ms: 0,
+            first_token_ms: None,
             model: v["model"].as_str().unwrap_or(&self.slot.model).to_string(),
         };
         Ok((text, usage))

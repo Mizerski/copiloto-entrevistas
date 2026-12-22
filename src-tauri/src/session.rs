@@ -29,6 +29,8 @@ const RECENT_MS: u64 = 30_000;
 pub struct Heard {
     /// Até quando o candidato foi ouvido, contando os parciais.
     pub mic_until: u64,
+    /// Quantas palavras tem o que o candidato está falando agora (parcial ainda aberto).
+    pub mic_partial_words: usize,
     /// O mesmo pro entrevistador.
     pub interviewer_until: u64,
     /// O que o entrevistador está falando e ainda não virou fala final.
@@ -71,6 +73,8 @@ struct Inner {
     sistema_activity: VecDeque<(u64, u64)>,
     /// Até quando o microfone foi ouvido (parciais e finais).
     mic_heard_until: u64,
+    /// Palavras do parcial do microfone ainda aberto (0 depois da fala final).
+    mic_partial_words: usize,
     /// O que o outro lado está falando e a transcrição ainda não fechou, e quando começou.
     sistema_partial: (String, u64),
     /// Até onde o outro lado falou quando a transcrição avisou que ele parou.
@@ -104,6 +108,7 @@ impl Session {
         let inner = self.inner.lock().unwrap();
         Heard {
             mic_until: inner.mic_heard_until,
+            mic_partial_words: inner.mic_partial_words,
             interviewer_until,
             interviewer_partial: inner.sistema_partial.0.clone(),
             interviewer_partial_start: inner.sistema_partial.1,
@@ -154,7 +159,14 @@ impl Session {
         }
         match source {
             Source::Sistema => inner.sistema_activity.push_back((start_ms, end_ms)),
-            Source::Mic => inner.mic_heard_until = inner.mic_heard_until.max(end_ms),
+            Source::Mic => {
+                inner.mic_heard_until = inner.mic_heard_until.max(end_ms);
+                inner.mic_partial_words = if is_final {
+                    0
+                } else {
+                    text.split_whitespace().count()
+                };
+            }
         }
         if source == Source::Sistema {
             if is_final {

@@ -5,8 +5,8 @@
 //!   (a primeira frase aparece antes do resto chegar). Começa enquanto o entrevistador
 //!   ainda pergunta (a cada `ANSWER_EVERY_WORDS` palavras novas, contando o parcial da
 //!   transcrição) e é refeita na hora em que ele para de falar, cancelando a versão que
-//!   estava no ar. Depois que a pessoa começa a responder, a fala daquela pergunta não
-//!   muda mais.
+//!   estava no ar. Depois que a pessoa começa a responder (já pelo parcial do microfone,
+//!   sem esperar a fala final), a fala daquela pergunta não muda mais.
 //! - Memória: a cada resposta fechada, o resumo da conversa e os fatos que a pessoa
 //!   afirmou, pra as próximas respostas não contradizerem as anteriores.
 //!
@@ -39,8 +39,14 @@ const BACKCHANNEL_WORDS: usize = 3;
 const ANSWER_EVERY_WORDS: usize = 6;
 /// Silêncio do entrevistador que fecha a pergunta quando a transcrição não avisa antes.
 const QUESTION_DONE_MS: u64 = 1_200;
+/// O mesmo quando o que ele disse termina em "?": a pergunta quase sempre acabou ali. Se
+/// ele continuar, a resposta é refeita como em qualquer pergunta que cresce.
+const QUESTION_MARK_DONE_MS: u64 = 700;
 /// Um "sim" curto do candidato vira resposta se o entrevistador não voltar a falar nesse tempo.
 const SHORT_ANSWER_MS: u64 = 1_500;
+/// O parcial do microfone só conta como começo de resposta se passar disso do fim da
+/// pergunta: antes, pode ser o eco do entrevistador na caixa de som.
+const SPEAKING_AFTER_MS: u64 = 500;
 /// Uma versão nova da resposta só substitui a da tela quando já tem esse começo.
 const REWRITE_MIN_CHARS: usize = 60;
 /// Intervalo mínimo entre dois pedaços da resposta mandados pra tela.
@@ -118,6 +124,9 @@ struct Turn {
     /// Falas curtas do candidato no meio da pergunta ("uhum", "sim"): só viram resposta
     /// se o entrevistador não continuar.
     held: Vec<Segment>,
+    /// O candidato já está respondendo, pelo parcial do microfone: a fala final dele
+    /// ainda vai demorar (transcrição e filtro de eco), mas a tela já não pode mudar.
+    speaking: bool,
     /// Quantas falas da resposta já foram analisadas.
     analyzed: usize,
 }
@@ -135,6 +144,11 @@ impl Turn {
     fn asking(&self) -> bool {
         self.asked && self.answer.is_empty()
     }
+
+    /// O candidato começou a responder: a fala na tela não muda mais.
+    fn started(&self) -> bool {
+        self.speaking || !self.answer.is_empty()
+    }
 }
 
 struct State {
@@ -148,7 +162,117 @@ struct State {
     shown_question: (usize, String),
     facts: Vec<Fact>,
     suggest: SuggestState,
+    /// Falas escritas antes da entrevista pras perguntas previsíveis.
+    prepared: Vec<Prepared>,
 }
+
+/// Uma fala pronta pra uma pergunta previsível, e os trechos que a identificam.
+struct Prepared {
+    triggers: &'static [&'static str],
+    text: String,
+}
+
+/// Perguntas que quase toda entrevista tem: (chave no JSON, a pergunta, trechos que a
+/// identificam na fala do entrevistador, já sem acento e em minúsculas).
+const PREDICTABLE: &[(&str, &str, &[&str])] = &[
+    (
+        "apresentacao",
+        "Me fala um pouco sobre você e a sua trajetória.",
+        &[
+            "fala sobre voce",
+            "fale sobre voce",
+            "falar sobre voce",
+            "fala um pouco sobre voce",
+            "fale um pouco sobre voce",
+            "fala um pouco de voce",
+            "conta um pouco sobre voce",
+            "conta um pouco de voce",
+            "se apresenta",
+            "sua trajetoria",
+            "tua trajetoria",
+            "sua historia profissional",
+        ],
+    ),
+    (
+        "motivo_vaga",
+        "Por que você quer essa vaga?",
+        &[
+            "por que essa vaga",
+            "por que voce quer",
+            "por que se candidatou",
+            "o que te atraiu",
+            "o que te chamou atencao",
+            "por que quer trabalhar",
+            "interesse na vaga",
+            "interesse nessa vaga",
+        ],
+    ),
+    (
+        "ponto_forte",
+        "Qual é o seu ponto forte?",
+        &[
+            "ponto forte",
+            "pontos fortes",
+            "maior qualidade",
+            "principais qualidades",
+        ],
+    ),
+    (
+        "ponto_fraco",
+        "Qual é um ponto que você precisa melhorar?",
+        &[
+            "ponto fraco",
+            "pontos fracos",
+            "ponto de melhoria",
+            "pontos de melhoria",
+            "pontos a melhorar",
+            "maior defeito",
+            "fraqueza",
+        ],
+    ),
+    (
+        "saida",
+        "Por que você está saindo (ou saiu) do emprego atual?",
+        &[
+            "por que esta saindo",
+            "por que voce saiu",
+            "por que saiu",
+            "motivo da saida",
+            "por que quer sair",
+            "por que deixou",
+            "por que esta buscando",
+            "por que voce esta buscando",
+            "por que esta procurando",
+        ],
+    ),
+    (
+        "futuro",
+        "Onde você se vê daqui a alguns anos?",
+        &[
+            "daqui a cinco anos",
+            "daqui a 5 anos",
+            "daqui cinco anos",
+            "daqui a alguns anos",
+            "onde voce se ve",
+            "como voce se ve",
+            "objetivo de carreira",
+            "objetivos de carreira",
+        ],
+    ),
+    (
+        "perguntas",
+        "Você tem alguma pergunta pra gente?",
+        &[
+            "alguma pergunta pra",
+            "alguma pergunta para",
+            "alguma duvida",
+            "quer perguntar alguma",
+            "tem perguntas pra",
+            "tem perguntas para",
+            "gostaria de perguntar",
+        ],
+    ),
+];
 
 #[derive(Clone)]
 struct Shown {
@@ -169,6 +293,9 @@ struct SuggestState {
     words_at_request: usize,
     /// Turno da última sugestão pedida.
     turn: usize,
+    /// A pessoa pediu outra versão (mais curta, refazer): troca a fala mesmo depois de
+    /// ela ter começado a responder.
+    forced: bool,
 }
 
 pub struct Analyzer {
@@ -214,6 +341,7 @@ impl Analyzer {
                 shown_question: (usize::MAX, String::new()),
                 facts: Vec::new(),
                 suggest: SuggestState::default(),
+                prepared: Vec::new(),
             }),
             generation: AtomicU64::new(0),
             emit,
@@ -235,6 +363,164 @@ impl Analyzer {
                 let _ = this.db.insert_usage(this.session_id, "aquecimento", &usage);
             }
         });
+    }
+
+    /// Antes da primeira pergunta, escreve as falas das perguntas previsíveis. Quando o
+    /// entrevistador faz uma delas, a fala aparece na hora, sem esperar a LLM; o pedido
+    /// normal vem em seguida e só troca o texto se a pergunta era outra.
+    pub fn prepare(self: &Arc<Self>) {
+        let this = self.clone();
+        tauri::async_runtime::spawn(async move {
+            let system = format!(
+                "Antes de uma entrevista de emprego, escreva a fala pronta da pessoa pra cada \
+                 pergunta previsível da lista, na primeira pessoa, seguindo as regras de conteúdo \
+                 e de jeito de falar das instruções abaixo. A apresentação pode ter até 140 \
+                 palavras; as outras, até 90. Se o perfil não dá base pra responder uma delas, \
+                 devolva texto vazio nela.\n\nInstruções das falas ao vivo:\n{}",
+                crate::profile::ANSWER_SYSTEM
+            );
+            let user: String = PREDICTABLE
+                .iter()
+                .map(|(key, question, _)| format!("{key}: {question}\n"))
+                .collect();
+            let properties: serde_json::Map<String, Value> = PREDICTABLE
+                .iter()
+                .map(|(key, ..)| (key.to_string(), json!({ "type": "string" })))
+                .collect();
+            let schema = json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": PREDICTABLE.iter().map(|(key, ..)| *key).collect::<Vec<_>>(),
+                "properties": properties,
+            });
+            let prompt = Prompt {
+                system: &system,
+                stable_context: &this.stable_context,
+                user: &user,
+                schema: &schema,
+                max_tokens: 3000,
+            };
+            // Sem as preparadas a sessão funciona igual: falha aqui não vira aviso.
+            let Ok((value, usage)) = this.llm.complete_json(&prompt).await else {
+                return;
+            };
+            let _ = this.db.insert_usage(this.session_id, "preparadas", &usage);
+            let prepared = PREDICTABLE
+                .iter()
+                .filter_map(|(key, _, triggers)| {
+                    let text = value[*key].as_str()?.trim();
+                    (!text.is_empty()).then(|| Prepared {
+                        triggers,
+                        text: text.to_string(),
+                    })
+                })
+                .collect();
+            this.state.lock().unwrap().prepared = prepared;
+        });
+    }
+
+    /// A pergunta em andamento é uma das previsíveis e ainda não tem fala na tela:
+    /// mostra a preparada.
+    fn show_prepared(&self) {
+        let answer = {
+            let mut st = self.state.lock().unwrap();
+            let Some(index) = st.turns.len().checked_sub(1) else {
+                return;
+            };
+            if !st.turns[index].asking() || st.answers.contains_key(&index) {
+                return;
+            }
+            let question = question_text(&st, index);
+            let folded = fold(&question)
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ");
+            let Some(text) = st
+                .prepared
+                .iter()
+                .find(|p| p.triggers.iter().any(|t| folded.contains(t)))
+                .map(|p| p.text.clone())
+            else {
+                return;
+            };
+            // O pedido que já estava no ar não sabe da preparada: o próximo pergunta ao
+            // modelo se ela serve (MESMA) antes de trocar o texto.
+            if let Some(task) = st.suggest.in_flight.take() {
+                task.abort();
+            }
+            st.suggest.generation += 1;
+            st.suggest.words_at_request = 0;
+            st.answers.insert(
+                index,
+                Shown {
+                    text: text.clone(),
+                    done: true,
+                },
+            );
+            let turn = &st.turns[index];
+            Answer {
+                turn: index,
+                t_ms: turn.question.last().map_or(turn.start_ms, |s| s.end_ms),
+                question,
+                text,
+                latency_ms: 0,
+                done: true,
+            }
+        };
+        let _ = self.db.insert_card(
+            self.session_id,
+            answer.t_ms,
+            "resposta",
+            &answer.text,
+            "media",
+        );
+        (self.emit)(AnalysisEvent::Answer { answer });
+    }
+
+    /// A pessoa pediu outra versão da fala da pergunta atual: mais curta ou diferente.
+    pub fn redo(self: &Arc<Self>, now_ms: u64, shorter: bool) -> Result<(), String> {
+        let mut st = self.state.lock().unwrap();
+        let index = st
+            .turns
+            .len()
+            .checked_sub(1)
+            .ok_or("ainda não há pergunta")?;
+        let shown = st
+            .answers
+            .get(&index)
+            .map(|s| s.text.clone())
+            .ok_or("ainda não há resposta pra esta pergunta")?;
+        let mut user = self.answer_prompt(&st, index, now_ms, false);
+        user.push_str(&if shorter {
+            format!(
+                "\nA pessoa achou a fala abaixo longa. Escreva de novo a mesma resposta em no \
+                 máximo metade do tamanho, só com o ponto principal. Não responda {KEEP}.\n{shown}\n"
+            )
+        } else {
+            format!(
+                "\nA pessoa não gostou da fala abaixo. Escreva outra pra mesma pergunta, por \
+                 outro caminho (outro exemplo do perfil ou outro jeito de começar). Não responda \
+                 {KEEP}.\n{shown}\n"
+            )
+        });
+        if let Some(task) = &st.suggest.in_flight {
+            task.abort();
+        }
+        let generation = st.suggest.generation + 1;
+        let words = word_count(&question_text(&st, index));
+        let this = self.clone();
+        let task = tauri::async_runtime::spawn(async move {
+            this.stream_answer(user, index, generation, now_ms).await;
+        });
+        st.suggest = SuggestState {
+            in_flight: Some(task),
+            generation,
+            emitted: false,
+            words_at_request: words,
+            turn: index,
+            forced: true,
+        };
+        Ok(())
     }
 
     /// Uma fala confirmada (já sem eco).
@@ -268,6 +554,7 @@ impl Analyzer {
         };
         if from_interviewer {
             self.show_question();
+            self.show_prepared();
             self.suggest_answer(segment.end_ms, false);
         }
         if close {
@@ -292,7 +579,19 @@ impl Analyzer {
                     .push(Turn::asked_at(heard.interviewer_partial_start));
             }
 
+            let interviewer_quiet = st.partial.is_empty();
             if let Some(turn) = st.turns.last_mut().filter(|t| t.asking()) {
+                let question_end = turn
+                    .question
+                    .last()
+                    .map_or(0, |s| s.end_ms)
+                    .max(heard.interviewer_until);
+                if interviewer_quiet
+                    && heard.mic_partial_words > BACKCHANNEL_WORDS
+                    && heard.mic_until >= question_end + SPEAKING_AFTER_MS
+                {
+                    turn.speaking = true;
+                }
                 // O entrevistador voltou a falar depois do "uhum": era só reação.
                 turn.held
                     .retain(|h| heard.interviewer_until <= h.end_ms + 300);
@@ -306,6 +605,10 @@ impl Analyzer {
                 }
             }
 
+            let wait_ms = match st.turns.len().checked_sub(1) {
+                Some(i) if question_text(&st, i).trim_end().ends_with('?') => QUESTION_MARK_DONE_MS,
+                _ => QUESTION_DONE_MS,
+            };
             let question_done = st.turns.last().is_some_and(|t| {
                 let last = t
                     .question
@@ -313,7 +616,7 @@ impl Analyzer {
                     .map_or(0, |s| s.end_ms)
                     .max(heard.interviewer_until);
                 let stopped = (heard.interviewer_ended && st.partial.is_empty())
-                    || now_ms >= last + QUESTION_DONE_MS;
+                    || now_ms >= last + wait_ms;
                 t.asking() && (!t.question.is_empty() || !st.partial.is_empty()) && stopped
             });
             let silent_answer = st.turns.last().is_some_and(|t| {
@@ -326,6 +629,7 @@ impl Analyzer {
             self.analyze(now_ms);
         }
         self.show_question();
+        self.show_prepared();
         self.suggest_answer(now_ms, question_done);
         if silent_answer {
             self.analyze(now_ms);
@@ -426,7 +730,7 @@ impl Analyzer {
             return;
         }
         // Você já começou a responder com a fala na tela: ela não muda mais.
-        if !st.turns[index].answer.is_empty() && st.answers.contains_key(&index) {
+        if st.turns[index].started() && st.answers.contains_key(&index) {
             return;
         }
         let words = word_count(&question);
@@ -451,7 +755,7 @@ impl Analyzer {
             task.abort();
         }
         let generation = st.suggest.generation + 1;
-        let user = self.answer_prompt(&st, index, now_ms);
+        let user = self.answer_prompt(&st, index, now_ms, true);
         let this = self.clone();
         let task = tauri::async_runtime::spawn(async move {
             this.stream_answer(user, index, generation, now_ms).await;
@@ -462,6 +766,7 @@ impl Analyzer {
             emitted: false,
             words_at_request: words,
             turn: index,
+            forced: false,
         };
     }
 
@@ -512,7 +817,8 @@ impl Analyzer {
         self.suggest_answer(at_ms, false);
     }
 
-    fn answer_prompt(&self, st: &State, index: usize, now_ms: u64) -> String {
+    /// `offer_keep`: mostra a fala da tela e deixa o modelo responder só MESMA.
+    fn answer_prompt(&self, st: &State, index: usize, now_ms: u64, offer_keep: bool) -> String {
         let mut out = format!("Tempo de entrevista: {}.\n", clock(now_ms));
         if !st.summary.is_empty() {
             out.push_str(&format!("\nResumo da conversa até aqui:\n{}\n", st.summary));
@@ -529,7 +835,7 @@ impl Analyzer {
             }
         }
         // Só a fala inteira pode ser mantida; a que ficou pela metade é refeita.
-        if let Some(shown) = st.answers.get(&index).filter(|s| s.done) {
+        if let Some(shown) = st.answers.get(&index).filter(|s| offer_keep && s.done) {
             out.push_str(&format!(
                 "\nFala na tela agora pra esta pergunta (se ainda serve, responda só {KEEP}):\n{}\n",
                 shown.text
@@ -575,16 +881,17 @@ impl Analyzer {
                 return;
             }
             let turn = &st.turns[turn_index];
-            let started = !turn.answer.is_empty();
+            let started = turn.started();
             let t_ms = turn.question.last().map_or(turn.start_ms, |s| s.end_ms);
             let question = question_text(&st, turn_index);
             let emitted = st.suggest.emitted;
+            let forced = st.suggest.forced;
             let shown = st.answers.get(&turn_index).cloned();
             let text = match (&shown, keep) {
                 // A da tela ficou pela metade (o pedido dela foi cancelado): ela vira a final.
                 (Some(s), true) if done && !s.done => s.text.clone(),
                 (_, true) => return,
-                (Some(_), false) if started && !emitted => return,
+                (Some(_), false) if started && !emitted && !forced => return,
                 // Uma reescrita só toma o lugar quando já tem um começo pra ler.
                 (Some(_), false)
                     if !emitted && !done && text.chars().count() < REWRITE_MIN_CHARS =>

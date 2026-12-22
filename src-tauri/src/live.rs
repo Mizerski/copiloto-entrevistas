@@ -85,6 +85,7 @@ impl LiveSession {
             // A primeira chamada paga a conexão e grava o perfil no cache: melhor agora
             // do que na primeira pergunta.
             a.warm_up();
+            a.prepare();
             a
         });
 
@@ -209,6 +210,14 @@ impl LiveSession {
         let t = self.elapsed_ms();
         self.db.insert_mark(self.session.id, t, "mark", note)?;
         Ok(t)
+    }
+
+    /// Refaz a fala da pergunta atual, mais curta ou por outro caminho.
+    pub fn redo_answer(&self, shorter: bool) -> Result<(), String> {
+        self.analyzer
+            .as_ref()
+            .ok_or("esta sessão não tem respostas")?
+            .redo(self.elapsed_ms(), shorter)
     }
 
     /// Pausa ou retoma a transcrição (o candidato pediu pra não ser transcrito).
